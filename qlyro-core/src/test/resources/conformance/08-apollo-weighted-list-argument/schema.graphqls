@@ -1,0 +1,20 @@
+directive @cost(weight: Int!) on
+    ARGUMENT_DEFINITION | ENUM | FIELD_DEFINITION | INPUT_FIELD_DEFINITION | OBJECT | SCALAR
+
+directive @listSize(
+  assumedSize: Int
+  slicingArguments: [String!]
+  sizedFields: [String!]
+  requireOneSlicingArgument: Boolean = true
+) on FIELD_DEFINITION
+
+type Query {
+  book(id: ID): Book
+  bestsellers: [Book] @listSize(assumedSize: 5)
+  newestAdditions(after: ID, limit: Int!): [Book] @listSize(slicingArguments: ["limit"])
+  booksByIds(ids: [ID!]! @cost(weight: 2)): [Book] @listSize(slicingArguments: ["ids"])
+}
+type Book { title: String  author: Author  publisher: Publisher }
+type Author { name: String }
+type Publisher { name: String  address: Address }
+type Address { zipCode: Int }

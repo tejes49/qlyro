@@ -1,0 +1,1 @@
+query ($ids: [ID!]!) { booksByIds(ids: $ids) { title author { name } } }

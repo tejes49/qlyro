@@ -1,0 +1,1 @@
+{ users(max: 5) { age } }

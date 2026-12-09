@@ -1,0 +1,102 @@
+{
+  "data": {
+    "products": {
+      "edges": [
+        {
+          "node": {
+            "name": "Product 1",
+            "price": {
+              "amount": 10.0
+            },
+            "stock": 1,
+            "reviews": [
+              {
+                "rating": 5,
+                "author": {
+                  "name": "Reader 0"
+                }
+              },
+              {
+                "rating": 5,
+                "author": {
+                  "name": "Reader 1"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "node": {
+            "name": "Product 2",
+            "price": {
+              "amount": 20.0
+            },
+            "stock": 2,
+            "reviews": []
+          }
+        },
+        {
+          "node": {
+            "name": "Product 3",
+            "price": {
+              "amount": 30.0
+            },
+            "stock": 3,
+            "reviews": [
+              {
+                "rating": 5,
+                "author": {
+                  "name": "Reader 0"
+                }
+              },
+              {
+                "rating": 5,
+                "author": {
+                  "name": "Reader 1"
+                }
+              },
+              {
+                "rating": 5,
+                "author": {
+                  "name": "Reader 2"
+                }
+              },
+              {
+                "rating": 5,
+                "author": {
+                  "name": "Reader 3"
+                }
+              },
+              {
+                "rating": 5,
+                "author": {
+                  "name": "Reader 4"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "node": {
+            "name": "Product 4",
+            "price": {
+              "amount": 40.0
+            },
+            "stock": 4,
+            "reviews": [
+              {
+                "rating": 5,
+                "author": {
+                  "name": "Reader 0"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "pageInfo": {
+        "hasNextPage": false
+      }
+    }
+  }
+}

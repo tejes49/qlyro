@@ -145,7 +145,7 @@ public final class CostModelFactory {
             }
         }
         return new CostModel(
-                fieldWeights, typeWeights, listSizes, argumentWeights, inputFieldWeights, inputTypeWeights);
+                schema, fieldWeights, typeWeights, listSizes, argumentWeights, inputFieldWeights, inputTypeWeights);
     }
 
     private static @Nullable Double fieldOwnWeight(

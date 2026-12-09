@@ -1,0 +1,1 @@
+{ topProducts(filter: { approx: true }) }

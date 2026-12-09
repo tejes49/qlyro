@@ -1,0 +1,1 @@
+{ topProducts(filter: { category: "books" }) }

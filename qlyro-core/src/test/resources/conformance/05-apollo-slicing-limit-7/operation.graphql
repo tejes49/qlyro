@@ -1,0 +1,1 @@
+{ newestAdditions(limit: 7) { title author { name } publisher { name address { zipCode } } } }

@@ -78,7 +78,7 @@ Sections 6–8 are the **specification**. Section 9 is the **plan**.
 
 - [x] **Phase 0** — Build skeleton & CI
 - [x] **Phase 1** — Schema cost model (directives, weights, linter)
-- [ ] **Phase 2** — Cost calculator + conformance suite
+- [x] **Phase 2** — Cost calculator + conformance suite
 - [ ] **Phase 3** — graphql-java instrumentation (measure/enforce, actual cost)
 - [ ] **Phase 4** — Spring Boot starter → **release 0.1.0**
 - [ ] **Phase 5** — Budgets & rate limiting → **release 0.2.0**
@@ -623,21 +623,21 @@ Acceptance
 **Goal:** a single tree walk that produces estimated and actual cost exactly per §6.
 
 Tasks
-- [ ] `NormalizedOperations` helper: build `ExecutableNormalizedOperation` via
+- [x] `NormalizedOperations` helper: build `ExecutableNormalizedOperation` via
       `ExecutableNormalizedOperationFactory.createExecutableNormalizedOperation(schema,
       operationDefinition, fragments, coercedVariables, options)` with
       `Options.defaultOptions().maxFieldsCount(..).maxChildrenDepth(..)`.
-- [ ] `CostCalculator.estimate(eno, model, config)` and `CostCalculator.actual(eno, model, config,
+- [x] `CostCalculator.estimate(eno, model, config)` and `CostCalculator.actual(eno, model, config,
       data)` — one recursive walk parameterised by `SizeSource` (`EstimatedSizes` / `ActualSizes`).
-- [ ] Both models (§6.5) as a strategy on `CostModelKind`.
-- [ ] `ArgumentCost` per §6.6 (supplied vs omitted arguments — verify ENF API, §11).
-- [ ] Slicing resolution incl. dot paths, list-length arguments, defaults, violations (§6.4).
-- [ ] Abstract types: group child ENFs by object type name, take max (§6.5); actual cost uses
+- [x] Both models (§6.5) as a strategy on `CostModelKind`.
+- [x] `ArgumentCost` per §6.6 (supplied vs omitted arguments — verify ENF API, §11).
+- [x] Slicing resolution incl. dot paths, list-length arguments, defaults, violations (§6.4).
+- [x] Abstract types: group child ENFs by object type name, take max (§6.5); actual cost uses
       `__typename` when present (§6.8).
-- [ ] `CostResult`: total, slicing violations, optional `CostBreakdown` (per-coordinate count and
+- [x] `CostResult`: total, slicing violations, optional `CostBreakdown` (per-coordinate count and
       cost) for debugging and the advisor.
-- [ ] Conformance harness + all 18 cases of §6.10.
-- [ ] jqwik property test: for random responses whose list lengths ≤ the estimated sizes and
+- [x] Conformance harness + all 18 cases of §6.10.
+- [x] jqwik property test: for random responses whose list lengths ≤ the estimated sizes and
       non-negative weights, `actual ≤ estimated` in both models.
 
 Acceptance
@@ -857,6 +857,12 @@ Acceptance
 | D-29 | Coordinates follow the GraphQL schema-coordinate syntax: `Type`, `Type.field`, `Type.field(arg:)`, input fields `Input.field`. `CostModel` stores fields of object **and** interface types. Interface-field weights are per implementation type and ignore `@cost` on the interface field. **`@listSize` fallback (§6.4):** an object-type field without its own `@listSize` uses the one on the same field of the first implemented interface declaring one, in `implements` order (graphql-java 25.0 and 26.0 both return `getInterfaces()` in declaration order, verified). Interface coordinates keep their declared spec. Lint WARN `conflicting-interface-list-size` when implemented interfaces declare different specs. *(Revised after Phase 1 review: originally no inheritance.)* | Owner decision: interface-level sizing should not have to be repeated on every implementation |
 | D-30 | Lint interpretations of §9 Phase 1: an "integer" slicing argument is built-in `Int` (custom integer scalars are an ERROR); dot paths go through non-list input objects; "a slicing argument has a default" means any element on the path has one. `unsized-list` is checked on object-type fields only (interfaces through their implementations), uses the effective `@listSize` (own or inherited, D-29), and fires only when an item can cost something: object/interface/union items, or scalar/enum items whose weight is non-zero (field override → field `@cost` → type override → type `@cost`; invalid weights count as 0). `sizedFields` coverage includes the implementations of an interface return type and inherited specs. "`*Connection`-shaped" means the unwrapped return type's name ends in `Connection`. INFO counts distinct coordinates carrying `@cost`, `@listSize` or an override. Findings are sorted ERROR → WARN → INFO, and each has a stable string `code` (constants on `SchemaCostLinter`). *(Revised after Phase 1 review: `unsized-list` narrowed; `unknown-weight-override` and `conflicting-interface-list-size` added to §9.)* | Spec leaves these details open; each rule has a test |
 | D-31 | Accepted build warnings: compiling `qlyro-core` against graphql-java **26.0** prints javac warnings such as `Cannot find annotation method 'value()' in type 'com.google.errorprone.annotations.DoNotCall'` (also `GwtCompatible`, `InlineMe`). They come from the Guava classes bundled in graphql-java under `graphql.com.google.common`, which still reference Guava's annotation classes that the jar does not include. They are harmless, do not fail the build, and do not appear on 25.0. No dependency is added to silence them (rule 4). Revisit only if `-Werror` is ever enabled | Not caused by QLYRO code; the alternative is an extra `provided` dependency in core |
+| D-32 | ENO/ENF APIs verified on **25.0 and 26.0** (`javap` plus a runtime probe, identical output): `ExecutableNormalizedOperationFactory.createExecutableNormalizedOperation(schema, OperationDefinition, Map<String, FragmentDefinition>, CoercedVariables, Options)`; `Options.defaultOptions().maxFieldsCount(int).maxChildrenDepth(int)`; `ExecutableNormalizedField.getResultKey/getAlias/getName/getObjectTypeNames/getChildren/getFieldDefinitions(schema)/getNormalizedArguments/getResolvedArguments`; `NormalizedInputValue.getTypeName/getValue/isListLike/isNonNullable`; `ENO.getTopLevelFields/getOperation`. Only differences: the ENO constructor and 26.0's extra `getOperationDirectives()`, neither used. Exceeding the limits throws `AbortExecutionException` with the messages `Maximum field count exceeded. N > M` / `Maximum query depth exceeded. N > M` (no structured fields), which `NormalizedOperations` parses into `AnalysisLimitExceededException(limit, max, value)`. **Fallback:** reading the message must never break analysis. Any `AbortExecutionException` from the factory is still reported as an analysis limit (`QLYRO_ANALYSIS_LIMIT`) with the **configured** maximum and `value = null` when the text is not recognised; no exception escapes and no guessed number is reported. The limit kind is taken from the wording (`depth` / `field`); if the message names neither, the factory is run once more with the depth limit lifted and the field limit kept (work stays bounded by `maxFields`): aborting again means the field limit, otherwise the depth limit. Unit-tested with invented messages | §11 Phase 2; rule 3 |
+| D-33 | **Supplied vs defaulted arguments:** `getNormalizedArguments()` holds only arguments written in the operation (literal, or a variable that was provided); an explicit `null` is present with value `null`; input-object values are `Map<String, NormalizedInputValue>` of the supplied fields only, without defaults; list values are lists of AST values / maps / lists. `getResolvedArguments()` holds coerced Java values **including** schema and input-field defaults. QLYRO prices arguments (§6.6) from the normalized arguments and resolves slicing sizes (§6.4, including dot paths and defaults) from the resolved arguments | §11 Phase 2 ("how to tell an explicitly supplied argument from a defaulted one") |
+| D-34 | `QlyroConfig` record introduced in Phase 2 (mode, cost model, max operation cost, default list size, base costs, weight overrides, analysis limits, skip-introspection) with builder and validating constructor; `CostModel.schema()` added so the calculator can resolve field definitions. `SizeSource`, `EstimatedSizes`, `ActualSizes` and `ArgumentCost` are **package-private** for now (§5.2 lists them; they become public only if a later phase needs them). `NormalizedOperations` also has a `(schema, Document, operationName, Map rawVariables, config)` overload that coerces raw variables (used by tests; intended for the Phase 7 report generator) | Smallest public API until Phase 3/8 need more |
+| D-35 | Actual-cost interpretations of §6.8: a non-list field of any type counts `n = 1` when non-null and 0 when null (scalars included, so a null `stock @cost(3)` costs 0); a **null element** of a non-null-shaped list is still charged its weight `w` (the resolver produced a slot) but no children; a null inner list counts 0; a key missing from the data counts 0; for IBM, `wf` is the max over possible types even for actual cost. `actual(…)` with non-map data returns the base cost only | §6.8 does not cover these; every choice keeps `actual ≤ estimated` (property test) |
+| D-36 | `CostBreakdown` entries are per coordinate: `count` = summed multiplicity, `cost` = inclusive cost of the field (its subtree), counted on the **winning** concrete-type branch only. Federation list arguments: the list weight is charged once **per nesting level** and each item at that same weight (§6.6); a single value supplied for a list-typed argument counts as a one-item list. Input objects supplied in an argument cost their weight (default 1) even when they only carry a slicing value, e.g. `paged(window: {page: {first: 6}})` = 6 + 2 | Spec gaps made explicit; each has a unit test |
+| D-37 | The calculator does not special-case subscriptions (base cost 0 by default); "no actual cost / no refund for subscriptions" (§6.8) is applied by the instrumentation in Phase 3. Conformance cases 10 and 18 also carry their estimates (11 and 162, from cases 9 and 15) so each actual-cost case checks both values. JaCoCo `check` on `qlyro-core`: BUNDLE line ratio ≥ 0.85 (97.7 % at the end of Phase 2) | §4 coverage rule |
 | D-NN | *(Claude Code appends verified facts and new decisions here)* | |
 
 ---

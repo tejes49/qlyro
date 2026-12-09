@@ -1,0 +1,6 @@
+query Home {
+  products(first: 10) {
+    edges { node { name price { amount } stock reviews(first: 5) { rating author { name } } } }
+    pageInfo { hasNextPage }
+  }
+}

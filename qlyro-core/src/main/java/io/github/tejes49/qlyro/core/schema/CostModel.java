@@ -1,5 +1,6 @@
 package io.github.tejes49.qlyro.core.schema;
 
+import graphql.schema.GraphQLSchema;
 import java.util.Map;
 import java.util.Optional;
 import org.jspecify.annotations.Nullable;
@@ -22,6 +23,7 @@ import org.jspecify.annotations.Nullable;
  */
 public final class CostModel {
 
+    private final GraphQLSchema schema;
     private final Map<String, Map<String, Double>> fieldWeights;
     private final Map<String, Double> typeWeights;
     private final Map<String, ListSizeSpec> listSizes;
@@ -30,18 +32,29 @@ public final class CostModel {
     private final Map<String, Double> inputTypeWeights;
 
     CostModel(
+            GraphQLSchema schema,
             Map<String, Map<String, Double>> fieldWeights,
             Map<String, Double> typeWeights,
             Map<String, ListSizeSpec> listSizes,
             Map<String, Double> argumentWeights,
             Map<String, Double> inputFieldWeights,
             Map<String, Double> inputTypeWeights) {
+        this.schema = schema;
         this.fieldWeights = Map.copyOf(fieldWeights);
         this.typeWeights = Map.copyOf(typeWeights);
         this.listSizes = Map.copyOf(listSizes);
         this.argumentWeights = Map.copyOf(argumentWeights);
         this.inputFieldWeights = Map.copyOf(inputFieldWeights);
         this.inputTypeWeights = Map.copyOf(inputTypeWeights);
+    }
+
+    /**
+     * Returns the schema this model was built from.
+     *
+     * @return the schema
+     */
+    public GraphQLSchema schema() {
+        return schema;
     }
 
     /**

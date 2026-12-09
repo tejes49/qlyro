@@ -1,0 +1,29 @@
+directive @cost(weight: Int!) on
+    ARGUMENT_DEFINITION | ENUM | FIELD_DEFINITION | INPUT_FIELD_DEFINITION | OBJECT | SCALAR
+
+directive @listSize(
+  assumedSize: Int
+  slicingArguments: [String!]
+  sizedFields: [String!]
+  requireOneSlicingArgument: Boolean = true
+) on FIELD_DEFINITION
+
+# Reference bookstore schema, CLAUDE.md §6.11
+type Query {
+  products(first: Int = 20, after: String): ProductConnection!
+    @listSize(slicingArguments: ["first"], sizedFields: ["edges"])
+  featured: [Product!]! @listSize(assumedSize: 50)
+}
+type ProductConnection { edges: [ProductEdge!]!  pageInfo: PageInfo! }
+type ProductEdge { cursor: String!  node: Product! }
+type PageInfo { hasNextPage: Boolean!  endCursor: String }
+type Product {
+  id: ID!
+  name: String!
+  price: Money!
+  stock: Int! @cost(weight: 3)
+  reviews(first: Int!): [Review!]! @listSize(slicingArguments: ["first"])
+}
+type Money { amount: Float!  currency: String! }
+type Review { rating: Int!  author: User! }
+type User { name: String! }

@@ -1,0 +1,19 @@
+directive @cost(weight: String!) on
+    ARGUMENT_DEFINITION | ENUM | FIELD_DEFINITION | INPUT_FIELD_DEFINITION | OBJECT | SCALAR
+
+directive @listSize(
+  assumedSize: Int
+  slicingArguments: [String!]
+  sizedFields: [String!]
+  requireOneSlicingArgument: Boolean = true
+) on FIELD_DEFINITION
+
+type Query {
+  users(max: Int): [User] @listSize(slicingArguments: ["max"])
+  topProducts(filter: Filter @cost(weight: "15.0")): [String] @cost(weight: "5.0")
+  mostPopularProduct(approx: Approximate @cost(weight: "-3.0")): Product @cost(weight: "5.0")
+}
+type User { name: String  age: Int @cost(weight: "2.0") }
+input Filter { category: String  approx: Boolean @cost(weight: "-12.0") }
+input Approximate { tolerance: Float }
+type Product { name: String }

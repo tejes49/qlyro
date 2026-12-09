@@ -1,0 +1,1 @@
+{ book(id: 1) { title author { name } publisher { name address { zipCode } } } }
