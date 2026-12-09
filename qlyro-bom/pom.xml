@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>io.github.tejes49</groupId>
+    <artifactId>qlyro-parent</artifactId>
+    <version>${revision}</version>
+  </parent>
+
+  <artifactId>qlyro-bom</artifactId>
+  <packaging>pom</packaging>
+
+  <name>QLYRO BOM</name>
+  <description>Bill of materials aligning the versions of all QLYRO artifacts.</description>
+
+  <!-- Only QLYRO's own artifacts: the parent's dependencyManagement must not reach consumers -->
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>io.github.tejes49</groupId>
+        <artifactId>qlyro-core</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.tejes49</groupId>
+        <artifactId>qlyro-spring-boot-starter</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>flatten-maven-plugin</artifactId>
+        <configuration>
+          <!--
+            Interpolate only this POM's own dependencyManagement: resolving the effective model would
+            copy the parent's (Spring Boot BOM, ~1800 entries) into the QLYRO BOM. ${project.version}
+            stays as is and is resolved by consumers against this BOM's literal <version>.
+          -->
+          <flattenMode>bom</flattenMode>
+          <pomElements>
+            <parent>remove</parent>
+            <properties>remove</properties>
+            <build>remove</build>
+            <dependencyManagement>interpolate</dependencyManagement>
+          </pomElements>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>

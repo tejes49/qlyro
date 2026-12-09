@@ -1,0 +1,903 @@
+# CLAUDE.md — QLYRO
+
+> **QLYRO** — Shopify-style query cost limits and points-based rate limiting for any
+> graphql-java / Spring GraphQL API, in one dependency.
+
+Every GraphQL operation is **priced before any resolver runs**, **rejected** if it is too
+expensive, and **charged to a per-client points budget**. After execution the **actual** cost is
+measured from the response and the difference is **refunded**. Weights come from the standard
+`@cost` / `@listSize` schema directives (IBM Cost Directive spec, Apollo Federation 2.9 dialect).
+
+This file is the single source of truth for building QLYRO with Claude Code, phase by phase.
+Sections 6–8 are the **specification**. Section 9 is the **plan**.
+
+---
+
+## 0. Rules for Claude Code (read every session)
+
+1. **One phase at a time, in order.** When a phase is done: run `./mvnw verify`, tick the phase in
+   §2, summarise what changed, then **stop and wait for review**. Do not start the next phase
+   until asked.
+2. **§6 is normative.** If code and spec disagree, the spec wins. If the spec looks wrong, stop and
+   raise it — never silently change behaviour. Never edit an expected value in the conformance
+   suite (§6.10) to make a test pass.
+3. **Don't guess APIs.** Anything listed in §11 must be checked against the real jar / javadoc of
+   the pinned version first; record the answer as a new entry in §10 (Decisions).
+4. **`qlyro-core` stays framework-free**: no Spring, no Micrometer, no Bucket4j. graphql-java is its
+   only framework dependency (`provided` scope).
+5. **No new dependency** without adding a line to §10 explaining why.
+6. **Commits:** Conventional Commits (`feat(core): …`, `fix(starter): …`, `test: …`, `docs: …`).
+   **Never add `Co-Authored-By`, "Generated with Claude", or any Claude/AI trailer to commit
+   messages.** Commit only when asked. Never push, tag, or publish unless explicitly asked.
+7. Every public type has Javadoc. Every package has a `package-info.java` annotated `@NullMarked`
+   (JSpecify).
+8. Keep the per-field execution hot path untouched: QLYRO does its work once before execution and
+   once after (see D-5).
+
+---
+
+## 1. Project snapshot
+
+| Item | Value |
+|---|---|
+| Project name | QLYRO (artifacts lowercase `qlyro-*`) |
+| groupId | `io.github.tejes49` |
+| Base package | `io.github.tejes49.qlyro` |
+| Repository | `github.com/tejes49/qlyro` |
+| License | Apache-2.0 |
+| Java | `release 17`; CI on 17, 21, 25 |
+| Spring Boot | 4.0.x compile baseline (Spring for GraphQL 2.0, graphql-java 25); also tested on Boot 4.2 (Spring for GraphQL 2.1, graphql-java 26). **Boot 3.x not supported.** |
+| graphql-java | compile against 25.0; CI also runs 26.0 |
+| Config prefix | `qlyro.` |
+| Error codes | `QLYRO_*` |
+
+### Modules
+
+| Module | Published | Purpose |
+|---|---|---|
+| `qlyro-bom` | yes | BOM aligning all QLYRO artifact versions |
+| `qlyro-core` | yes | Cost model, calculator, graphql-java `Instrumentation`, SPIs. Works with any graphql-java server (Spring GraphQL, DGS, SmallRye, Helidon, plain graphql-java). |
+| `qlyro-spring-boot-starter` | yes | Auto-configuration, properties, web interceptor + headers, Bucket4j budgets, Micrometer metrics, Actuator endpoint |
+| `qlyro-maven-plugin` | yes (from 0.4.0) | Prices operation files / persisted-query manifests at build time; fails CI over budget |
+| `qlyro-samples/bookstore` | **no** | Runnable Spring Boot sample; source of integration tests |
+| `qlyro-benchmarks` | **no** | JMH benchmarks (Phase 8) |
+
+### Release map
+
+| Version | Phases | Headline |
+|---|---|---|
+| 0.1.0 | 0–4 | Cost estimation (both models), max-cost rejection, measure mode, `extensions.cost`, Spring Boot starter, metrics |
+| 0.2.0 | 5 | Per-client points budgets (local + Redis), refunds, throttling, RateLimit headers |
+| 0.3.0 | 6 | Calibration advisor (`/actuator/qlyro`) |
+| 0.4.0 | 7 | Maven plugin (`qlyro:check`, `qlyro:report`) |
+| 1.0.0 | 8 | Hardening, benchmarks, docs, API freeze |
+
+---
+
+## 2. Progress tracker
+
+- [x] **Phase 0** — Build skeleton & CI
+- [ ] **Phase 1** — Schema cost model (directives, weights, linter)
+- [ ] **Phase 2** — Cost calculator + conformance suite
+- [ ] **Phase 3** — graphql-java instrumentation (measure/enforce, actual cost)
+- [ ] **Phase 4** — Spring Boot starter → **release 0.1.0**
+- [ ] **Phase 5** — Budgets & rate limiting → **release 0.2.0**
+- [ ] **Phase 6** — Calibration advisor → **release 0.3.0**
+- [ ] **Phase 7** — Maven plugin → **release 0.4.0**
+- [ ] **Phase 8** — Hardening → **release 1.0.0**
+
+---
+
+## 3. Commands
+
+```bash
+./mvnw verify                                   # full build: format check, unit tests, coverage
+./mvnw -pl qlyro-core test                      # core only
+./mvnw -pl qlyro-core test -Dtest=ConformanceTest
+./mvnw -Pit verify                              # integration tests (Testcontainers; Docker needed)
+./mvnw -Dqlyro.graphql-java.version=26.0 verify # compatibility matrix run
+./mvnw -Dspring-boot.version=4.2.0 -Dqlyro.graphql-java.version=26.0 verify   # Boot 4.2 run
+./mvnw spotless:apply                           # format
+./mvnw -pl qlyro-samples/bookstore spring-boot:run
+./mvnw -Drevision=X.Y.Z -Prelease clean deploy  # publish to Maven Central — ONLY when asked
+```
+
+---
+
+## 4. Conventions
+
+- **Formatting:** Spotless + palantir-java-format; `spotless:check` runs in `verify`.
+- **Value types:** Java records; configuration via immutable record + builder (`QlyroConfig`).
+- **Nullness:** JSpecify (`@NullMarked` packages, `@Nullable` where needed). No `Optional` fields;
+  `Optional` only as a return type.
+- **Logging:** SLF4J API only. Nothing above DEBUG on the request path except once-per-startup
+  messages (lint findings, config summary).
+- **Internal vs API:** anything under `…qlyro.core.internal` is not public API.
+- **Tests:** JUnit 5 + AssertJ. Names read as behaviour (`estimatesConnectionUsingSizedFields`).
+  Unit tests `*Test`, integration tests `*IT` (failsafe, `-Pit`).
+- **Coverage:** JaCoCo, ≥ 85 % line coverage on `qlyro-core`, enforced from Phase 2.
+- **Doubles inside, longs outside:** cost maths in `double`; points charged/refunded are `long`
+  (§6.9).
+
+---
+
+## 5. Architecture
+
+### 5.1 Request flow
+
+```
+HTTP request
+   │
+   ▼
+QlyroWebGraphQlInterceptor (starter)      resolve client key → GraphQLContext["qlyro.clientKey"]
+   │
+   ▼
+graphql-java: parse → validate
+   │
+   ▼
+QlyroInstrumentation.beginExecuteOperation (core)
+   ├─ CostModel            (built once per GraphQLSchema, cached)
+   ├─ ExecutableNormalizedOperation  (fragments merged, @skip/@include applied, variables coerced)
+   ├─ CostCalculator.estimate → estimated
+   ├─ checks, in order (§7.2): analysis limits → slicing rules → max cost → budget
+   └─ enforce: throw AbortExecutionException (no resolver runs) | measure: record only
+   │
+   ▼
+resolvers run                              (QLYRO adds nothing per field)
+   │
+   ▼
+QlyroInstrumentation.instrumentExecutionResult
+   ├─ CostCalculator.actual(ENO, response data) → actual
+   ├─ CostBudget.refund(key, requested − actual)
+   ├─ QlyroListener events → Micrometer metrics, advisor (observed list sizes)
+   ├─ result.extensions.cost = { … }
+   └─ GraphQLContext["qlyro.report"] = QlyroReport
+   │
+   ▼
+QlyroWebGraphQlInterceptor → headers: X-Qlyro-Cost, RateLimit-Policy, RateLimit, Retry-After
+```
+
+### 5.2 `qlyro-core` packages
+
+```
+io.github.tejes49.qlyro.core
+├── QlyroConfig, Mode (MEASURE|ENFORCE), CostModelKind (FEDERATION|IBM)
+├── schema/      QlyroDirectives, CostModel, CostModelFactory, CostModelCache,
+│                FieldCostSpec, ListSizeSpec, WeightOverrides, WeightParser,
+│                SchemaCostLinter, LintFinding, LintSeverity
+├── calc/        CostCalculator, SizeSource (EstimatedSizes | ActualSizes), ArgumentCost,
+│                CostResult, CostBreakdown, SlicingViolation
+├── budget/      CostBudget (SPI), BudgetDecision, BudgetSnapshot, BudgetPolicy, NoopBudget
+├── engine/      QlyroInstrumentation, QlyroState, QlyroReport, QlyroContextKeys,
+│                QlyroErrors, QlyroErrorType
+├── event/       QlyroListener (SPI, default no-op methods)
+├── advisor/     (Phase 6) ListSizeRecorder, Log2Histogram, Advisor, Suggestion
+└── report/      (Phase 7) OperationSource, ManifestReader, CostReportGenerator, CostReport
+resources: META-INF/qlyro/directives-federation.graphqls, directives-ibm.graphqls
+```
+
+### 5.3 `qlyro-spring-boot-starter` packages
+
+```
+io.github.tejes49.qlyro.spring
+├── QlyroAutoConfiguration, QlyroProperties
+├── web/       QlyroWebGraphQlInterceptor, ClientKeyResolver (SPI) + Header/Principal/RemoteAddress
+│              resolvers, RateLimitHeaders
+├── budget/    QlyroBudgetAutoConfiguration, Bucket4jLocalBudget, Bucket4jRedisBudget,
+│              BudgetPolicyResolver (SPI)
+├── metrics/   MicrometerQlyroListener
+└── actuator/  QlyroEndpoint
+resources: META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports
+```
+
+### 5.4 SPIs (stable from 1.0)
+
+| SPI | Module | Default |
+|---|---|---|
+| `CostBudget` — `tryConsume(key, points)`, `refund(key, points)`, `snapshot(key)` | core | `NoopBudget` |
+| `QlyroListener` — `onEstimated`, `onRejected`, `onThrottled`, `onCompleted` | core | none |
+| `ClientKeyResolver` — `Mono<String> resolve(WebGraphQlRequest)` | starter | from `qlyro.budget.client-key` |
+| `BudgetPolicyResolver` — `BudgetPolicy resolve(String clientKey)` | starter | global policy |
+
+---
+
+## 6. Cost specification (NORMATIVE)
+
+### 6.1 Terms
+
+| Term | Meaning |
+|---|---|
+| weight `w(f, C)` | Points for field `f` producing a value of concrete type `C` |
+| size `n(f)` | List multiplier for field `f` |
+| argument cost `a(f)` | Points for the arguments supplied to `f` |
+| estimated cost | Cost computed **before** execution from argument values and assumed sizes |
+| actual cost | Same formula, sizes taken from the **response** |
+| requested cost | `ceil(estimated)` — what is charged to the budget |
+| coordinate | `Type.field` (e.g. `Query.products`) |
+
+### 6.2 Directives
+
+Federation dialect (default, registered by the starter):
+
+```graphql
+directive @cost(weight: Int!) on
+    ARGUMENT_DEFINITION | ENUM | FIELD_DEFINITION | INPUT_FIELD_DEFINITION | OBJECT | SCALAR
+
+directive @listSize(
+  assumedSize: Int
+  slicingArguments: [String!]
+  sizedFields: [String!]
+  requireOneSlicingArgument: Boolean = true
+) on FIELD_DEFINITION
+```
+
+IBM dialect: identical except `directive @cost(weight: String!)`.
+**The reader accepts `Int`, `Float`, or a numeric `String` weight in either dialect** and parses it
+to `double`. A non-numeric weight is a lint ERROR naming the coordinate.
+
+### 6.3 Weights
+
+For a field `f` whose unwrapped return type resolves to concrete type `C` (for interfaces/unions,
+each possible object type is a `C`), `w(f, C)` is the **first** of:
+
+1. property override `qlyro.weights.[Type.field]`
+2. `@cost` on the field definition
+3. property override `qlyro.weights.[C]`, then `@cost` on type `C` (object, scalar, or enum type)
+4. default: **1** if `C` is an object type; **0** if scalar or enum
+
+Operation base cost: **query 0, mutation 10, subscription 0** (configurable).
+Fields whose name starts with `__` (`__typename`, introspection) cost **0** and are not traversed.
+`@cost` on an **interface field definition** is ignored (lint WARN); cost comes from implementing
+types.
+
+### 6.4 Size `n(f)` — estimation
+
+- Field type is not a list and `f` is not a sized field → `n(f) = 1`.
+- `f` has `@listSize(sizedFields: [...])` → `n(f) = 1`, and the resolved size `S(f)` is applied to
+  each **direct child** of `f` named in `sizedFields` (each must be a list field). v0.x supports
+  plain child names only.
+- Otherwise, for a list field, `n(f) = S(f)`.
+
+`S(f)` resolution — first match wins:
+
+1. **`slicingArguments`** — for each listed path (dot paths reach nested input fields, e.g.
+   `"page.first"`), read the **coerced** argument value: a literal, a variable, or the schema
+   default when the argument is omitted. An integer counts as its value; a list counts as its
+   length; null/absent is ignored. Let `P` be the values found.
+   - If `requireOneSlicingArgument` is true and `|P| ≠ 1` → **slicing violation** (§7.3). For
+     costing, continue with `max(P)` if `|P| ≥ 1`, else fall through.
+   - If `|P| ≥ 1` → `S(f) = max(P)`.
+2. **`assumedSize`**
+3. **`qlyro.default-list-size`** (default **50**)
+
+Negative values become 0. Values are capped at `qlyro.analysis.max-list-size` (default 100 000).
+Nested list wrappers (`[[T]]`): the outer level uses `S(f)`; each inner level uses
+`assumedSize ?? default-list-size`.
+
+### 6.5 Formulas
+
+Let `children(f, C) = Σ cost(g)` over the selections of `f` that apply to concrete type `C`.
+
+**Federation model (default):**
+
+```
+item(f) = max over C of [ w(f, C) + children(f, C) ]
+cost(f) = max(0, a(f) + n(f) × item(f))
+```
+
+**IBM model:**
+
+```
+wf(f)   = max over C of w(f, C)                    -- the resolver's own weight, charged once
+cost(f) = max(0, wf(f) + a(f)) + n(f) × max over C of children(f, C)
+```
+
+**Operation:** `cost(O) = base(O) + Σ cost(root field)`
+
+The two models share weights, sizes, and argument costs. They differ only in **where `n(f)`
+multiplies**: federation charges every returned object; IBM charges the list resolver once and
+scales only what is under it. Example `users(max: 5) { age }` with `age @cost(2)`:
+federation `5 × (1 + 2) = 15`, IBM `1 + 5 × 2 = 11`.
+
+### 6.6 Argument cost `a(f)`
+
+Sum over arguments **explicitly supplied** (literal or variable, non-null) of `v(value)`:
+
+- **Weight of an argument / input field:** `@cost` on the argument or input-field definition, else
+  `@cost` on its named scalar/enum type, else default (**0** for scalar/enum, **1** for input
+  object).
+- **Scalar/enum value:** its weight.
+- **Input object value:** its weight + Σ `v(field value)` over the supplied input fields.
+- **List value:**
+  - federation: list weight **once** + each item charged the **same weight** (unweighted:
+    scalar/enum items 0, input-object items 1, plus their fields).
+  - IBM: list weight **once** + each item at its own default weight.
+- Omitted arguments cost 0 (but their default still counts for slicing, §6.4).
+- Negative weights are allowed; clamping happens at field level (§6.5).
+
+### 6.7 Selections
+
+- Analyse the graphql-java **`ExecutableNormalizedOperation`** built with coerced variables:
+  fragments are merged, `@skip`/`@include` applied, abstract types split per object type.
+- **Aliases are separate fields:** `a: products(first: 10) b: products(first: 10)` costs twice.
+- `@defer` / `@stream`: costed as if not deferred (v0.x).
+
+### 6.8 Actual cost
+
+Same formula and same argument/base costs, with sizes from the response data:
+
+- list field → its length in the data (null → 0)
+- non-list object field → 1 if non-null, else 0
+- sized fields → actual length of the sized child list
+- concrete type of each object → `__typename` from the data when selected; otherwise max over
+  possible types (upper bound)
+- subtrees missing from the data (nulled by errors) → 0
+- IBM model: a null field still pays `max(0, wf + a)` (its resolver ran); federation: pays `a(f)`
+- subscriptions: no actual cost, no refund
+- mutations: computed normally; the base cost is never refunded
+
+### 6.9 Rounding, limits, failure
+
+- Compute in `double`. `requested = ceil(estimated)`, `actualPoints = ceil(actual)`,
+  `refund = max(0, requested − actualPoints)`.
+- NaN/∞ (overflow) → treated as `Long.MAX_VALUE` → always over the max cost.
+- Analysis guards on the normalized operation: `maxFieldsCount = qlyro.analysis.max-fields`
+  (default 10 000), `maxChildrenDepth = qlyro.analysis.max-depth` (default 30). Exceeding them →
+  `QLYRO_ANALYSIS_LIMIT` (enforce) or recorded only (measure).
+- If execution produced **no data** after budget was consumed → refund everything except the base
+  cost.
+
+### 6.10 Conformance suite (all values pre-verified)
+
+Each case lives in `qlyro-core/src/test/resources/conformance/<NN-name>/` with `schema.graphqls`,
+`operation.graphql`, optional `variables.json`, optional `response.json`, and `expected.json`
+(`{"model": "...", "estimated": N}` and optionally `"actual": N`). A parameterised
+`ConformanceTest` discovers every directory. Cases 1–8 are reconstructed from Apollo's
+demand-control docs; 9–14 from the IBM Cost Directive spec (links in §14).
+
+| # | Source | Model | Case | Expected |
+|---|---|---|---|---|
+| 1 | Apollo | federation | `book { title author { name } publisher { name address { zipCode } } }` | est **4** |
+| 2 | Apollo | federation | case 1 with `Address @cost(weight: 5)` | est **8** |
+| 3 | Apollo | federation | `bestsellers @listSize(assumedSize: 5)`, same selection, Address 5 | est **40** |
+| 4 | Apollo | federation | `newestAdditions(limit: 3) @listSize(slicingArguments: ["limit"])`, same selection | est **24** |
+| 5 | Apollo | federation | case 4 with `limit: 7` | est **56** |
+| 6 | Apollo | federation | `booksByIds(ids: [3 ids]) { title author { name } }`, slicing on `ids` | est **6** |
+| 7 | Apollo | federation | case 6 with 5 ids passed via variables | est **10** |
+| 8 | Apollo | federation | `ids @cost(weight: 2)`, 3 ids, `{ title }` | est **11** |
+| 9 | IBM | ibm | `users(max: 5) { age }`, `age @cost(weight: "2.0")`, slicing `max` | est **11** |
+| 10 | IBM | ibm | case 9, response with 3 users | actual **7** |
+| 11 | IBM | federation | case 9 schema/query under federation model | est **15** |
+| 12 | IBM | ibm | `topProducts(filter: Filter @cost("15.0")): [String] @cost("5.0")` | est **20** |
+| 13 | IBM | ibm | case 12 with `Filter.approx @cost("-12.0")` supplied | est **8** |
+| 14 | IBM | ibm | `mostPopularProduct(approx: Approximate @cost("-3.0")): Product @cost("5.0")`, arg supplied | est **2** |
+| 15 | QLYRO | federation | bookstore `Home` (§6.11) | est **162** |
+| 16 | QLYRO | federation | `Home` with `products(first: 100)` | est **1602** |
+| 17 | QLYRO | federation | `Home` with `reviews(first: 50)` | est **1062** |
+| 18 | QLYRO | federation | `Home`, response: 4 products, review counts [2, 0, 5, 1] | actual **42** |
+
+README contrast (not a test): graphql-java's default `MaxQueryComplexityInstrumentation` scores
+`Home` **13** regardless of `first`.
+
+### 6.11 Reference schema — bookstore (used by cases 15–18 and the sample app)
+
+```graphql
+type Query {
+  products(first: Int = 20, after: String): ProductConnection!
+    @listSize(slicingArguments: ["first"], sizedFields: ["edges"])
+  featured: [Product!]! @listSize(assumedSize: 50)      # advisor demo (Phase 6)
+}
+type ProductConnection { edges: [ProductEdge!]!  pageInfo: PageInfo! }
+type ProductEdge { cursor: String!  node: Product! }
+type PageInfo { hasNextPage: Boolean!  endCursor: String }
+type Product {
+  id: ID!
+  name: String!
+  price: Money!
+  stock: Int! @cost(weight: 3)                          # calls the inventory service
+  reviews(first: Int!): [Review!]! @listSize(slicingArguments: ["first"])
+}
+type Money { amount: Float!  currency: String! }
+type Review { rating: Int!  author: User! }
+type User { name: String! }
+```
+
+```graphql
+query Home {
+  products(first: 10) {
+    edges { node { name price { amount } stock reviews(first: 5) { rating author { name } } } }
+    pageInfo { hasNextPage }
+  }
+}
+```
+
+Worked estimate (federation):
+
+```
+products(first: 10)  ProductConnection            1
+├─ pageInfo                                        1
+└─ edges ×10                           10 × 16 = 160
+   └─ ProductEdge                                  1
+      └─ node: Product                             1
+         ├─ name                                   0
+         ├─ price: Money                           1
+         ├─ stock  @cost(3)                        3
+         └─ reviews(first: 5) ×5       5 × 2   =  10   (Review 1 + author: User 1)
+                                        ESTIMATE = 162
+```
+
+Actual with 4 products and reviews [2, 0, 5, 1]: `4 × 6 + 8 × 2 + 1 + 1 = 42`; refund `120`.
+Sample seed data must match this exactly.
+
+---
+
+## 7. Runtime behaviour
+
+### 7.1 Modes
+
+- **measure** (default) — never rejects and never changes `data`/`errors`. Adds `extensions.cost`
+  and headers (if enabled), emits metrics and "would-reject"/"would-throttle" events. With budgets
+  on, it consumes when the bucket can pay; if it cannot, it records `would-throttle` and does
+  **not** consume.
+- **enforce** — rejects per §7.2–7.3.
+
+### 7.2 Check order in `beginExecuteOperation`
+
+1. analysis limits (§6.9) → 2. slicing violations (§6.4) → 3. `estimated > max-operation-cost` →
+4. budget `tryConsume(clientKey, requested)`.
+Rejections in steps 1–3 consume **no** budget. Pure-introspection operations skip the budget when
+`qlyro.skip-introspection=true`.
+
+### 7.3 Errors
+
+All rejections throw `AbortExecutionException(List<GraphQLError>)` so **no resolver runs**. Errors
+use classification `QlyroErrorType`.
+
+| Code | When | `extensions` |
+|---|---|---|
+| `QLYRO_COST_LIMIT_EXCEEDED` | estimated > max | `estimatedCost`, `maxCost` |
+| `QLYRO_THROTTLED` | budget cannot cover requested | `requestedCost`, `remaining`, `retryAfterSeconds` |
+| `QLYRO_SLICING_ARGUMENT_REQUIRED` | `requireOneSlicingArgument` violated | `coordinate`, `slicingArguments`, `provided` |
+| `QLYRO_ANALYSIS_LIMIT` | normalized-operation limits exceeded | `limit`, `value` |
+
+Messages: `Operation cost 1602 exceeds the maximum of 1000.` /
+`Cost budget exhausted: operation needs 162 points, 100 available. Retry in 2s.`
+
+HTTP status is whatever Spring for GraphQL returns for an aborted operation — determined by a
+Phase 4 test and documented (see D-6, §11).
+
+### 7.4 `extensions.cost`
+
+```json
+"extensions": {
+  "cost": {
+    "model": "federation", "mode": "enforce",
+    "estimated": 162, "actual": 42, "max": 1000,
+    "budget": { "capacity": 1000, "remaining": 958, "restoreRate": 50 }
+  }
+}
+```
+
+`budget` only when budgets are enabled; `actual` absent for subscriptions and rejected operations.
+`qlyro.response.extensions=false` hides the block (some teams don't expose cost publicly).
+
+### 7.5 Headers (starter)
+
+- `X-Qlyro-Cost: <requested>`
+- With budgets: `RateLimit-Policy` and `RateLimit` per IETF draft-ietf-httpapi-ratelimit-headers-12
+  (exact syntax verified in Phase 5, §11), `Retry-After: <seconds>` when throttled.
+
+### 7.6 Budget algorithm (token bucket, Bucket4j greedy refill)
+
+- One bucket per client key: capacity `C` points, refill `R` points/second.
+- Before execution: `probe = bucket.tryConsumeAndReturnRemaining(requested)`. Not consumed →
+  `retryAfterSeconds = ceil(probe.nanosToWaitForRefill / 1e9)` → `QLYRO_THROTTLED`.
+- After execution: `bucket.addTokens(refund)` (capped at capacity).
+- Worked example (C = 1000, R = 50/s): 1000 → charge 162 → 838 → refund 120 → **958**.
+  With 100 left: 162 > 100 → throttled, `Retry-After: ceil(62 / 50) = 2`.
+- **Startup check:** `max-operation-cost ≤ capacity`, otherwise fail fast (such a query could never
+  be served).
+- No key resolved → key `qlyro.budget.anonymous-key` (shared bucket; documented risk).
+- Local store: Caffeine-bounded map (`max-clients`, `idle-timeout`) so memory stays bounded.
+- Redis store: Bucket4j Lettuce proxy manager, key prefix `qlyro:bucket:`, expiry based on the time
+  to refill to max.
+
+---
+
+## 8. Configuration reference (`qlyro.*`)
+
+| Property | Default | Notes |
+|---|---|---|
+| `qlyro.enabled` | `true` | |
+| `qlyro.mode` | `measure` | `measure` \| `enforce` |
+| `qlyro.cost-model` | `federation` | `federation` \| `ibm` |
+| `qlyro.max-operation-cost` | `1000` | |
+| `qlyro.default-list-size` | `50` | |
+| `qlyro.base-cost.query` / `.mutation` / `.subscription` | `0` / `10` / `0` | |
+| `qlyro.weights.[Type.field]` / `qlyro.weights.[Type]` | — | Bracket notation (keys contain dots); YAML `"[Query.search]": 25` |
+| `qlyro.analysis.max-fields` | `10000` | |
+| `qlyro.analysis.max-depth` | `30` | |
+| `qlyro.analysis.max-list-size` | `100000` | |
+| `qlyro.skip-introspection` | `true` | |
+| `qlyro.schema.register-directives` | `true` | Set `false` if your schema already declares `@cost`/`@listSize` (e.g. federation `@link` import) |
+| `qlyro.schema.directive-dialect` | `federation` | `federation` \| `ibm` |
+| `qlyro.lint.fail-on-error` | `true` | Lint ERRORs fail startup |
+| `qlyro.response.extensions` | `true` | |
+| `qlyro.response.headers` | `true` | |
+| `qlyro.metrics.enabled` | `true` | |
+| `qlyro.metrics.operation-name-tag` | `false` | Opt-in (cardinality) |
+| `qlyro.budget.enabled` | `false` | 0.2.0 |
+| `qlyro.budget.capacity` | `1000` | points |
+| `qlyro.budget.restore-rate` | `50` | points per second |
+| `qlyro.budget.client-key` | `header:X-Api-Key` | `header:<name>` \| `principal` \| `remote-address` |
+| `qlyro.budget.anonymous-key` | `anonymous` | |
+| `qlyro.budget.store` | `local` | `local` \| `redis` |
+| `qlyro.budget.local.max-clients` | `100000` | |
+| `qlyro.budget.local.idle-timeout` | `1h` | |
+| `qlyro.budget.redis.key-prefix` | `qlyro:bucket:` | |
+| `qlyro.advisor.enabled` | `true` | 0.3.0 |
+| `qlyro.advisor.min-samples` | `200` | |
+| `qlyro.advisor.headroom` | `1.25` | |
+
+---
+
+## 9. Phases
+
+### Phase 0 — Build skeleton & CI
+
+**Goal:** an empty multi-module build that is green locally and in CI and can produce
+Central-ready artifacts.
+
+Tasks
+- [x] Maven wrapper (3.9.x). Parent POM `qlyro-parent` (packaging `pom`) with
+      `<revision>0.1.0-SNAPSHOT</revision>` + `flatten-maven-plugin` (CI-friendly versions).
+- [x] `dependencyManagement`: **declare `com.graphql-java:graphql-java` explicitly with
+      `${qlyro.graphql-java.version}` (default 25.0) before** importing `spring-boot-dependencies`
+      (`${spring-boot.version}`, 4.0.x) so the compatibility matrix override wins. Do **not** use
+      `spring-boot-starter-parent` as parent (it's a library).
+- [x] Pin: JSpecify 1.0.0, Bucket4j `bucket4j_jdk17-*` (latest 8.x — verify), jqwik (test),
+      Jackson (test, for conformance files).
+- [x] Create modules with `package-info.java`: `qlyro-bom`, `qlyro-core`,
+      `qlyro-spring-boot-starter`, `qlyro-maven-plugin`, `qlyro-samples/bookstore`
+      (deploy + Central publishing skipped).
+- [x] Plugins: compiler (`-parameters`, `-Xlint:all`), surefire, failsafe (`*IT`), jacoco,
+      spotless (palantir), enforcer (Java ≥ 17, Maven ≥ 3.9, dependency convergence on core),
+      source + javadoc jars.
+- [x] `release` profile: maven-gpg-plugin + `central-publishing-maven-plugin`.
+- [x] POM metadata required by Central: name, description, url, licenses, developers (tejes49), scm.
+- [x] GitHub Actions `ci.yml`: matrix JDK {17, 21, 25} × graphql-java {25.0, 26.0}; extra job
+      Boot 4.2 + graphql-java 26.0; job `-Pit` with Docker; Maven cache.
+- [x] Files: `LICENSE` (Apache-2.0), `README.md` (skeleton), `CHANGELOG.md` (Keep a Changelog),
+      `.gitignore`, `.editorconfig`.
+
+Acceptance
+- `./mvnw verify` green locally and in CI.
+- `./mvnw -Prelease -DskipTests -Dgpg.skip verify` produces jar + sources + javadoc for published
+  modules only.
+
+### Phase 1 — Schema cost model (`qlyro-core`)
+
+**Goal:** turn a `GraphQLSchema` into an immutable `CostModel`, and lint it.
+
+Tasks
+- [ ] `QlyroDirectives`: SDL text for both dialects (§6.2) + resources
+      `META-INF/qlyro/directives-federation.graphqls`, `directives-ibm.graphqls`.
+- [ ] `WeightParser`: `IntValue` / `FloatValue` / numeric `StringValue` → `double`; errors name the
+      coordinate.
+- [ ] `CostModelFactory.from(GraphQLSchema, WeightOverrides)`: read applied directives
+      (`getAppliedDirective("cost")`, `("listSize")`) on field definitions, object/scalar/enum
+      types, arguments, input fields. Implement precedence §6.3.
+- [ ] `CostModel` (immutable): field weights per concrete type, `ListSizeSpec` per coordinate,
+      argument / input-field / scalar / enum weights.
+- [ ] `CostModelCache`: single-entry identity cache (`schema → model`), thread-safe.
+- [ ] `WeightOverrides` from `Map<String, Double>`; unknown coordinates are an error.
+- [ ] `SchemaCostLinter` →
+  - ERROR: `slicingArguments` names an unknown or non-integer/non-list argument; `sizedFields`
+    names an unknown or non-list child; `@listSize` on a non-list field without `sizedFields`;
+    `assumedSize` + `slicingArguments` where a slicing argument has a default or
+    `requireOneSlicingArgument` is true (IBM rule); non-numeric weight.
+  - WARN: list field with no size information (falls back to default list size) — **except**
+    children covered by a parent's `sizedFields`; `@cost` on an interface field (ignored);
+    negative weight; `*Connection`-shaped return type without `sizedFields`.
+  - INFO: number of priced coordinates.
+
+Tests
+- One test per lint finding; weight parsing (`2`, `2.5`, `"2.0"`, `"abc"`); precedence order;
+  interface/union handling; cache identity; bookstore schema lints with zero ERRORs.
+
+Acceptance
+- `CostModel` for the bookstore schema exposes exactly the weights/sizes in §6.11.
+
+### Phase 2 — Cost calculator + conformance suite (`qlyro-core`)
+
+**Goal:** a single tree walk that produces estimated and actual cost exactly per §6.
+
+Tasks
+- [ ] `NormalizedOperations` helper: build `ExecutableNormalizedOperation` via
+      `ExecutableNormalizedOperationFactory.createExecutableNormalizedOperation(schema,
+      operationDefinition, fragments, coercedVariables, options)` with
+      `Options.defaultOptions().maxFieldsCount(..).maxChildrenDepth(..)`.
+- [ ] `CostCalculator.estimate(eno, model, config)` and `CostCalculator.actual(eno, model, config,
+      data)` — one recursive walk parameterised by `SizeSource` (`EstimatedSizes` / `ActualSizes`).
+- [ ] Both models (§6.5) as a strategy on `CostModelKind`.
+- [ ] `ArgumentCost` per §6.6 (supplied vs omitted arguments — verify ENF API, §11).
+- [ ] Slicing resolution incl. dot paths, list-length arguments, defaults, violations (§6.4).
+- [ ] Abstract types: group child ENFs by object type name, take max (§6.5); actual cost uses
+      `__typename` when present (§6.8).
+- [ ] `CostResult`: total, slicing violations, optional `CostBreakdown` (per-coordinate count and
+      cost) for debugging and the advisor.
+- [ ] Conformance harness + all 18 cases of §6.10.
+- [ ] jqwik property test: for random responses whose list lengths ≤ the estimated sizes and
+      non-negative weights, `actual ≤ estimated` in both models.
+
+Acceptance
+- 18/18 conformance cases green on graphql-java 25.0 **and** 26.0.
+- Core coverage ≥ 85 %.
+
+### Phase 3 — graphql-java instrumentation (`qlyro-core`)
+
+**Goal:** a drop-in `Instrumentation` that works with plain graphql-java — no Spring.
+
+Tasks
+- [ ] `QlyroInstrumentation implements Instrumentation` — constructor
+      `(QlyroConfig, CostBudget, List<QlyroListener>)`.
+- [ ] `createStateAsync` → `QlyroState`.
+- [ ] `beginExecuteOperation`: from `ExecutionContext` get schema, operation definition,
+      fragments, coerced variables, `GraphQLContext`; build ENO; estimate; run the §7.2 checks;
+      enforce → throw `AbortExecutionException(List.of(error))`; measure → emit events only.
+- [ ] `instrumentExecutionResult`: actual cost (query/mutation with data), refund, listener
+      `onCompleted`, add `extensions.cost` via `ExecutionResult.transform`, store `QlyroReport` in
+      the `GraphQLContext` under `QlyroContextKeys.REPORT`.
+- [ ] `QlyroErrors` + `QlyroErrorType` (§7.3).
+- [ ] Listener isolation: exceptions from listeners are caught and logged at WARN once per
+      listener class; a request never fails because of a listener.
+- [ ] Client key read from `GraphQLContext` key `qlyro.clientKey`, default `anonymous`.
+
+Tests (plain `GraphQL.newGraphQL(schema).instrumentation(...)`, bookstore with in-memory wiring)
+- `Home` → `extensions.cost.estimated = 162`, `actual = 42`.
+- Enforce + `first: 100` (1602 > 1000) → `QLYRO_COST_LIMIT_EXCEEDED` and **zero resolver calls**
+  (assert with a counter).
+- Measure + `first: 100` → data returned, listener got a would-reject event.
+- Fake `CostBudget`: throttle path; refund of exactly 120 for `Home`.
+- Mutation base 10; subscription has no actual cost; introspection is free.
+- A throwing listener does not break the request.
+
+Acceptance
+- All above green; no per-field instrumentation methods overridden (D-5).
+
+### Phase 4 — Spring Boot starter → release 0.1.0
+
+**Goal:** add one dependency, get cost limits.
+
+Tasks
+- [ ] `QlyroProperties` (`@ConfigurationProperties("qlyro")`) +
+      `spring-boot-configuration-processor` (IDE metadata).
+- [ ] `QlyroAutoConfiguration`: `@AutoConfiguration(before = GraphQlAutoConfiguration.class)`
+      (Boot 4 package — verify), `@ConditionalOnClass({GraphQL.class, GraphQlSource.class})`,
+      `@ConditionalOnProperty(prefix = "qlyro", name = "enabled", matchIfMissing = true)`.
+- [ ] Beans: `QlyroConfig`, `CostBudget` (`NoopBudget` until Phase 5), `QlyroInstrumentation`
+      (verify Boot registers `Instrumentation` beans into `GraphQlSource`), a
+      `GraphQlSourceBuilderCustomizer` adding the directive SDL resource when
+      `register-directives=true`, a lint runner over the final schema
+      (`SmartInitializingSingleton` + `GraphQlSource.schema()`), `QlyroWebGraphQlInterceptor`.
+- [ ] Interceptor (0.1.0 scope): `X-Qlyro-Cost` header from the `QlyroReport`.
+- [ ] `MicrometerQlyroListener` (only when a `MeterRegistry` bean exists):
+      `qlyro.cost.estimated`, `qlyro.cost.actual`, `qlyro.cost.delta` (DistributionSummary; tags
+      `operation.type`, `outcome`), `qlyro.rejections` (Counter; tags `reason`, `mode`). No
+      client-key tags; operation-name tag opt-in.
+- [ ] Sample `qlyro-samples/bookstore`: schema §6.11, in-memory data exactly as §6.11 (4 products,
+      reviews [2, 0, 5, 1]), `qlyro.mode=enforce`, `max-operation-cost=1000`.
+- [ ] Integration tests (`@SpringBootTest(webEnvironment = RANDOM_PORT)` + `HttpGraphQlTester`):
+  - `Home` → estimated 162, actual 42, header `X-Qlyro-Cost: 162`.
+  - `first: 100` → `QLYRO_COST_LIMIT_EXCEEDED`.
+  - **Record the HTTP status** for the aborted operation under `application/json` and
+    `application/graphql-response+json`; document both in README and as a new decision in §10.
+  - `ApplicationContextRunner`: disabled via property; absent when spring-graphql missing;
+    `register-directives=false` respected; lint ERROR fails startup.
+- [ ] README v0.1: install, 60-second quick start, directives, config table, how cost is computed
+      (summary of §6 + worked example), **measure → enforce rollout guide**, comparison with
+      graphql-java's default complexity (13 vs 162).
+- [ ] CHANGELOG 0.1.0.
+
+Acceptance
+- Sample runs; ITs green on the Boot 4.0 and Boot 4.2 CI jobs.
+- Released per §13 and verified by consuming
+  `io.github.tejes49:qlyro-spring-boot-starter:0.1.0` in a fresh Boot 4 project.
+
+### Phase 5 — Budgets & rate limiting → release 0.2.0
+
+**Goal:** per-client points budgets with refunds, local or Redis.
+
+Tasks
+- [ ] `ClientKeyResolver` SPI (`Mono<String> resolve(WebGraphQlRequest)`) + built-ins:
+      `header:<name>`; `principal` (Spring Security — MVC `SecurityContextHolder`, WebFlux
+      `ReactiveSecurityContextHolder`; `@ConditionalOnClass`); `remote-address` (verify API; no
+      `X-Forwarded-For` trust by default).
+- [ ] Interceptor puts the key into the execution input's `GraphQLContext` (verify
+      `configureExecutionInput`).
+- [ ] `Bucket4jLocalBudget`: Caffeine `Cache<String, Bucket>` (max-clients, idle-timeout);
+      `Bandwidth.builder().capacity(C).refillGreedy(R, Duration.ofSeconds(1))`.
+- [ ] `Bucket4jRedisBudget`: `bucket4j_jdk17-lettuce` (optional dependency,
+      `@ConditionalOnClass`), CAS-based proxy manager, key prefix, expiry strategy.
+- [ ] `BudgetPolicyResolver` SPI (default: global capacity/restore-rate).
+- [ ] Throttle error, `Retry-After`, `RateLimit-Policy`/`RateLimit` headers, `budget` block in
+      `extensions.cost`.
+- [ ] Refund + measure-mode semantics (§7.1, §7.6, §6.9 "no data").
+- [ ] Startup validation `max-operation-cost ≤ capacity`.
+
+Tests
+- Unit: consume/refund/retry-after using a controllable Bucket4j time source (verify API).
+- Worked example: `Home` → remaining 958 after refund; with 100 left → `QLYRO_THROTTLED`,
+  `Retry-After: 2`.
+- Concurrency: 50 threads × 100 requests on one key never exceed capacity + refill.
+- `*IT` with Testcontainers Redis: two application contexts share one bucket.
+- Header syntax tests against the verified draft-12 format.
+
+Acceptance
+- All green; README "Rate limiting" section; CHANGELOG 0.2.0; released per §13.
+
+### Phase 6 — Calibration advisor → release 0.3.0
+
+**Goal:** tell users which `assumedSize` values to use, from real traffic.
+
+Tasks
+- [ ] During the actual-cost walk, record observed list lengths per coordinate for fields sized by
+      `assumedSize` / default list size and for sized fields → `ListSizeRecorder`
+      (`ConcurrentHashMap<String, Log2Histogram>`, bounded by schema size).
+- [ ] `Log2Histogram`: buckets `0, 1, 2–3, 4–7, … , ≥ 65536` with `LongAdder`s; p50/p95/p99 =
+      bucket upper bound; track max.
+- [ ] `Advisor`: for coordinates with ≥ `min-samples`, `suggested = niceRound(p95 × headroom)`
+      (nice steps 1, 2, 5, 10, 20, 25, 50, 100, …). Flags: `OVER_ESTIMATING` (suggested <
+      current / 2), `UNDER_ESTIMATING` (p95 > current). Slicing fields: informational
+      requested-vs-returned ratio only.
+- [ ] Actuator `@Endpoint(id = "qlyro")`: `GET /actuator/qlyro` (config summary, lint findings,
+      top 20 coordinates by estimate-vs-actual delta), `GET /actuator/qlyro/advisor` (JSON),
+      `GET /actuator/qlyro/sdl` (text: suggested `@listSize` lines). Not exposed by default —
+      document `management.endpoints.web.exposure.include=qlyro`.
+- [ ] Optional periodic log summary (`qlyro.advisor.log-interval`).
+
+Tests
+- Histogram maths; nice rounding; endpoint JSON snapshot.
+- Sample: `featured` returns 3 products; after 200 requests `/actuator/qlyro/sdl` prints
+  `featured: [Product!]! @listSize(assumedSize: 5)` (3 × 1.25 = 3.75 → 5).
+
+Acceptance
+- All green; README "Calibrating your schema"; CHANGELOG 0.3.0; released per §13.
+
+### Phase 7 — Maven plugin → release 0.4.0
+
+**Goal:** price every client operation at build time and fail CI when one is over budget.
+
+Tasks
+- [ ] `qlyro-core` `report` package: `OperationSource` (files / manifests), `ManifestReader`
+      (Apollo persisted-query manifest; Relay `id → text` map — verify formats),
+      `CostReportGenerator` (schema via `UnExecutableSchemaGenerator.makeUnExecutableSchema`,
+      adding QLYRO directive SDL when not declared) → per operation: name, estimated cost,
+      `unbounded` flag (slicing value comes from a variable with no default and no example
+      variables), top 5 cost contributors.
+- [ ] Module `qlyro-maven-plugin` (packaging `maven-plugin`, `maven-plugin-plugin`,
+      `maven-plugin-api` + annotations `provided`). Goals `qlyro:report` (no default phase) and
+      `qlyro:check` (default phase `verify`).
+- [ ] Parameters: `schemaDirectory` (default `src/main/resources/graphql`), `schemaIncludes`,
+      `operationsDirectory`, `operationIncludes`, `manifest`, `maxCost` (required for `check`),
+      `costModel`, `defaultListSize`, `variablesDirectory` (`<OperationName>.json`),
+      `failOnUnbounded` (false), `skip`.
+- [ ] Outputs: console table sorted by cost, `target/qlyro/cost-report.json`,
+      `target/qlyro/cost-report.md` (ready to paste as a PR comment).
+- [ ] maven-invoker-plugin ITs in `src/it/`: `passing`, `failing-over-budget`, `apollo-manifest`,
+      `unbounded-variable`, each with `verify.groovy`.
+
+Acceptance
+- `check` fails with a message listing offending operations and their costs; report output is
+  stable (snapshot); CHANGELOG 0.4.0; released per §13.
+
+### Phase 8 — Hardening → release 1.0.0
+
+Tasks
+- [ ] `qlyro-benchmarks` (JMH, unpublished): estimate cost for 50 / 200 / 1000-field operations;
+      measure against graphql-java validation time for the same operation and publish both
+      numbers in the README.
+- [ ] Fuzz test: random operations generated from the bookstore schema → no exceptions, cost ≥ 0,
+      deterministic.
+- [ ] Docs folder: `cost-model.md` (from §6), `rollout-guide.md`, `federation.md`
+      (`register-directives=false`), `dgs.md` (verify the starter works with DGS on Spring GraphQL),
+      `plain-graphql-java.md` (manual wiring of `QlyroInstrumentation`).
+- [ ] README compatibility matrix (only combos CI actually tests).
+- [ ] API review: confirm `internal` packages; freeze SPI names (§5.4); add japicmp/revapi from
+      1.0.
+- [ ] `SECURITY.md`, `CONTRIBUTING.md`, issue templates.
+
+Acceptance
+- 1.0.0 released; benchmarks and matrix documented.
+
+---
+
+## 10. Decisions log
+
+| ID | Decision | Why |
+|---|---|---|
+| D-1 | Name QLYRO; artifacts `qlyro-*`; package `io.github.tejes49.qlyro`; prefix `qlyro.`; codes `QLYRO_*` | Consistent branding |
+| D-2 | Default cost model = **federation**; `ibm` available | One easy-to-explain number, matches Federation 2.9 SDL, Apollo's published examples become free conformance tests |
+| D-3 | Registered directive dialect defaults to federation (`weight: Int!`); reader accepts Int/Float/numeric String in both | Works with either style of schema |
+| D-4 | Analyse the `ExecutableNormalizedOperation` in `beginExecuteOperation` | Variables coerced, fragments/`@skip`/`@include`/abstract types resolved. graphql-java 26 merged its validation rules into one `OperationValidator`, so custom validation rules are a fragile hook |
+| D-5 | Actual cost computed **from the response shape** in `instrumentExecutionResult`; no per-field hooks | Zero hot-path overhead; abstract types without `__typename` fall back to max (upper bound) |
+| D-6 | Throttling is a GraphQL error `QLYRO_THROTTLED` + `Retry-After`/`RateLimit` headers, not HTTP 429 | Spring's `WebGraphQlInterceptor` can add response headers but status isn't exposed; same approach as Shopify. Revisit after 1.0 |
+| D-7 | `measure` is the default mode and never rejects | Safe adoption: observe in prod, then enforce |
+| D-8 | Default list size 50 | Conservative (over-estimates), same default as Hot Chocolate; the advisor tunes it |
+| D-9 | Core has no Spring/Micrometer/Bucket4j; graphql-java `provided` | Reusable by DGS, SmallRye, Helidon, plain graphql-java; users' graphql-java version wins |
+| D-10 | Spring Boot 4.x only; import `spring-boot-dependencies` BOM | Libraries shouldn't inherit `spring-boot-starter-parent` |
+| D-11 | Budgets via Bucket4j (`bucket4j_jdk17-*`); local store bounded by Caffeine | Battle-tested token bucket; Redis support for free |
+| D-12 | No client-key or operation-name metric tags by default | Metric cardinality |
+| D-17 | Phase 0 files written from this document: the repository contained only `CLAUDE.md` (owner chose this over supplying the files) | Files described in the Phase 0 task were not present |
+| D-18 | Versions verified on Maven Central (2026-12-09): Spring Boot **4.0.10** (latest 4.0.x; 4.1.3 and 4.2.0 also exist); graphql-java **25.0** / matrix **26.0** (25.2 and 26.2 exist; kept per §1); **JSpecify 1.0.1** (was 1.0.0 in §9: newer patch); **Bucket4j 8.23.0** (`bucket4j_jdk17-core`/`-lettuce`); **jqwik 1.10.2**; Maven wrapper **3.9.11** as requested (3.9.16 is the latest 3.9.x). Plugins: compiler 3.16.0, surefire/failsafe 3.6.1, jar 3.5.1, resources 3.5.0, install/deploy 3.2.0, clean 3.5.0, site 3.22.0, source 3.4.0, javadoc 3.12.0, enforcer 3.7.0, dependency 3.11.0, gpg 3.2.8, plugin-plugin 3.16.0, invoker 3.10.1, wrapper 3.3.4, flatten 1.10.1, jacoco 0.8.16, spotless 3.12.0 + palantir-java-format 2.103.0, central-publishing 0.12.0 | §11 Phase 0; rule 3 |
+| D-19 | Verified: the explicit `graphql-java` entry in `dependencyManagement` overrides the Boot BOM, including downwards. Boot 4.0.10 manages 25.1 and Boot 4.2.0 manages 26.1, yet `dependency:tree` resolves 25.0 by default and 26.0 with `-Dqlyro.graphql-java.version=26.0`, in `qlyro-core` and transitively in the sample (via spring-graphql 2.0.7 / 2.1.0) | §11 Phase 0 |
+| D-20 | Test stack comes from the Boot BOM: JUnit **6.0.3**, AssertJ 3.27.7, Jackson **3** (`tools.jackson.core:jackson-databind` 3.1.8) for conformance files. jqwik 1.10.2 is built against JUnit Platform 1.14 but was verified to run on JUnit Platform 6.0.3 (throwaway `@Property` test), and `dependencyConvergence` on `qlyro-core` passes | No extra pins needed; jqwik/JUnit 6 compatibility was the main risk |
+| D-21 | Dependencies added: `org.jspecify:jspecify` (compile, all modules: `@NullMarked`, rule 7); `spring-boot-autoconfigure` (starter); `maven-plugin-api` 3.9.11 + `maven-plugin-annotations` (provided, plugin; API version = minimum supported Maven); `spring-boot-starter-graphql` + `spring-boot-starter-webmvc` (sample, Boot 4 starter names); test deps per D-20 | Rule 5 |
+| D-22 | Flattened POMs (`target/.flattened-pom.xml`): published jars use flatten mode `ossrh`, giving standalone POMs with no `<parent>`, resolved versions, test deps dropped and Central metadata. So `qlyro-parent` is **not published**. `qlyro-bom` uses mode `bom` with only its own `dependencyManagement` interpolated; its entries keep `${project.version}`, which consumers resolve against the BOM's literal `<version>` (verified with a separate consumer project). Rejected: `resolve` (copies ~1 800 Boot BOM entries into the QLYRO BOM) and `resolveCiFriendliesOnly` (does not rewrite `${revision}` inside `dependencyManagement`; flatten 1.10.1 has no `licenses` handler) | Clean consumer POMs; the BOM must not leak Spring Boot's dependency management |
+| D-23 | Central exclusions: `central-publishing-maven-plugin` `excludeArtifacts` = `qlyro-parent`, `qlyro-maven-plugin` (until 0.4.0, then remove it from the list), `qlyro-sample-bookstore`; those modules also set `maven.deploy.skip`/`maven.source.skip`/`maven.javadoc.skip`/`gpg.skip`. Verified with `-Prelease -DskipUpload=true deploy`: the local bundle contains only `qlyro-bom` (pom), `qlyro-core` and `qlyro-spring-boot-starter` (jar, sources, javadoc, pom). Answers the §11 Phase 7 item early | Publish only the artifacts listed in §1 |
+| D-24 | javadoc fails on a module with only `package-info.java` ("No public or protected classes"), so each published module needs one public type. Added `Mode` and `CostModelKind` (core root package, §5.2) and `QlyroAutoConfiguration` (starter, inert: no beans, no `AutoConfiguration.imports` entry until Phase 4) | Phase 0 acceptance requires javadoc jars |
+| D-25 | Sources, javadoc and GPG run only under `-Prelease`; failsafe only under `-Pit`; JaCoCo `prepare-agent` + `report` only (85 % `check` added in Phase 2) | Fast default `verify`. Consequence: javadoc errors surface only under `-Prelease` |
+| D-26 | `qlyro-maven-plugin` uses packaging `maven-plugin` now, with `goalPrefix=qlyro` and `skipErrorNoDescriptorsFound=true` until mojos exist (Phase 7) | Packaging fixed from the start |
+| D-27 | CI: an extra Spring Boot **4.1.3** compatibility job (graphql-java 25.0) alongside Boot 4.2.0 + graphql-java 26.0; `actions/checkout@v7`, `actions/setup-java@v6` (latest majors). Added `.gitattributes` (LF for `mvnw`, CRLF for `*.cmd`) so the wrapper runs on Linux runners when committed from Windows | Requested Boot 4.1 check; cross-platform wrapper |
+| D-NN | *(Claude Code appends verified facts and new decisions here)* | |
+
+---
+
+## 11. Verify before coding
+
+| Phase | Check |
+|---|---|
+| 0 | Latest patch versions: Spring Boot 4.0.x, Bucket4j 8.x (`bucket4j_jdk17-core`/`-lettuce`), central-publishing-maven-plugin, spotless, jqwik |
+| 0 | The explicit graphql-java `dependencyManagement` entry overrides the Boot BOM in the matrix build |
+| 2 | `ExecutableNormalizedField` API in 25.0 **and** 26.0: result key (alias), object type names, children, field definitions, resolved/normalized arguments, and how to tell an explicitly supplied argument from a defaulted one |
+| 3 | `ExecutionContext` accessors in 25/26: schema, operation definition, fragments by name, coerced variables, `GraphQLContext`. Whether `ExecutionContext.getNormalizedQueryTree()` (memoized ENO) can be reused — if so, our max-fields/max-depth limits must still apply |
+| 3 | `instrumentExecutionResult` is still invoked after `beginExecuteOperation` throws `AbortExecutionException` |
+| 3 | `InstrumentationExecutionParameters` exposes the `GraphQLContext` |
+| 4 | Boot 4 (modularised) packages of `GraphQlAutoConfiguration` and `GraphQlSourceBuilderCustomizer`; that `Instrumentation` beans are auto-registered into `GraphQlSource`; that `schemaResources(...)` appends rather than replaces |
+| 4 | HTTP status for an aborted operation under `application/json` vs `application/graphql-response+json` (record as a decision) |
+| 5 | `WebGraphQlRequest.configureExecutionInput(...)` and a remote-address accessor |
+| 5 | Bucket4j: Lettuce proxy-manager builder + expiry strategy, `addTokens` refund semantics, `tryConsumeAndReturnRemaining` / `getNanosToWaitForRefill`, a controllable time source for tests |
+| 5 | Exact `RateLimit` / `RateLimit-Policy` field syntax in draft-ietf-httpapi-ratelimit-headers-12 |
+| 7 | Apollo persisted-query manifest format and Relay persisted-queries format |
+| 7 | How to exclude `qlyro-samples`/`qlyro-benchmarks` from Central publishing |
+
+---
+
+## 12. Out of scope / known limitations (v0.x)
+
+- Spring Boot 3.x / Spring for GraphQL 1.x
+- Per-event subscription cost (subscriptions are charged once, on subscribe)
+- `@defer` / `@stream`-aware costing
+- Federation query planning and per-subgraph budgets (that's a router's job)
+- Code-first annotations (`@Cost` on Java methods)
+- Trusted/persisted-document enforcement (post-1.0 idea: pre-computed cost per document id)
+- Advisor data persistence / cluster-wide aggregation (in-memory, per instance)
+- HTTP 429 status (D-6)
+
+---
+
+## 13. Release checklist (Maven Central)
+
+1. All acceptance criteria for the release's phases met; §2 ticked.
+2. `CHANGELOG.md` entry; README version references updated.
+3. `./mvnw -Drevision=X.Y.Z -Prelease clean deploy` (GPG signing, Central Portal). Confirm
+   unpublished modules were not uploaded.
+4. Confirm on central.sonatype.com, then consume
+   `io.github.tejes49:qlyro-spring-boot-starter:X.Y.Z` from a fresh Spring Boot 4 project and run
+   the `Home` query (expect estimated 162 / actual 42 against the sample data).
+5. Tag `vX.Y.Z` and write GitHub release notes — **only when asked**.
+6. Bump `revision` to the next `-SNAPSHOT`.
+
+---
+
+## 14. References
+
+- IBM GraphQL Cost Directive spec — https://ibm.github.io/graphql-specs/cost-spec.html
+- Apollo Router demand control — https://www.apollographql.com/docs/graphos/routing/security/demand-control
+- Hot Chocolate cost analysis — https://chillicream.com/docs/hotchocolate/v15/security/cost-analysis
+- Shopify GraphQL Admin API rate limits — https://shopify.dev/docs/apps/build/apis/graphql-admin/rate-limits
+- graphql-java 26.0 javadoc — https://javadoc.io/doc/com.graphql-java/graphql-java/26.0
+- Spring for GraphQL reference — https://docs.spring.io/spring-graphql/reference/
+- Bucket4j — https://github.com/bucket4j/bucket4j
+- IETF RateLimit header fields draft — https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/
+- GraphQL Golden Path: query complexity limits — https://goldenpath.graphql.org/solutions/query-complexity-limits/
