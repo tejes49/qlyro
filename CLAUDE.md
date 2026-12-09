@@ -77,7 +77,7 @@ Sections 6–8 are the **specification**. Section 9 is the **plan**.
 ## 2. Progress tracker
 
 - [x] **Phase 0** — Build skeleton & CI
-- [ ] **Phase 1** — Schema cost model (directives, weights, linter)
+- [x] **Phase 1** — Schema cost model (directives, weights, linter)
 - [ ] **Phase 2** — Cost calculator + conformance suite
 - [ ] **Phase 3** — graphql-java instrumentation (measure/enforce, actual cost)
 - [ ] **Phase 4** — Spring Boot starter → **release 0.1.0**
@@ -258,6 +258,11 @@ types.
   plain child names only.
 - Otherwise, for a list field, `n(f) = S(f)`.
 
+The `@listSize` of a field of an object type is its own; if it has none, the `@listSize` declared on
+the same field by an interface the object type implements, taking the **first** such interface in
+`implements` order. The object field's own `@listSize` wins when both exist. (Lint WARN when
+implemented interfaces disagree, §9 Phase 1.)
+
 `S(f)` resolution — first match wins:
 
 1. **`slicingArguments`** — for each listed path (dot paths reach nested input fields, e.g.
@@ -304,8 +309,9 @@ federation `5 × (1 + 2) = 15`, IBM `1 + 5 × 2 = 11`.
 Sum over arguments **explicitly supplied** (literal or variable, non-null) of `v(value)`:
 
 - **Weight of an argument / input field:** `@cost` on the argument or input-field definition, else
-  `@cost` on its named scalar/enum type, else default (**0** for scalar/enum, **1** for input
-  object).
+  property override `qlyro.weights.[T]` for its named scalar/enum type `T`, else `@cost` on `T`,
+  else default (**0** for scalar/enum, **1** for input object). Input object types cannot be
+  overridden.
 - **Scalar/enum value:** its weight.
 - **Input object value:** its weight + Σ `v(field value)` over the supplied input fields.
 - **List value:**
@@ -580,25 +586,29 @@ Acceptance
 **Goal:** turn a `GraphQLSchema` into an immutable `CostModel`, and lint it.
 
 Tasks
-- [ ] `QlyroDirectives`: SDL text for both dialects (§6.2) + resources
+- [x] `QlyroDirectives`: SDL text for both dialects (§6.2) + resources
       `META-INF/qlyro/directives-federation.graphqls`, `directives-ibm.graphqls`.
-- [ ] `WeightParser`: `IntValue` / `FloatValue` / numeric `StringValue` → `double`; errors name the
+- [x] `WeightParser`: `IntValue` / `FloatValue` / numeric `StringValue` → `double`; errors name the
       coordinate.
-- [ ] `CostModelFactory.from(GraphQLSchema, WeightOverrides)`: read applied directives
+- [x] `CostModelFactory.from(GraphQLSchema, WeightOverrides)`: read applied directives
       (`getAppliedDirective("cost")`, `("listSize")`) on field definitions, object/scalar/enum
       types, arguments, input fields. Implement precedence §6.3.
-- [ ] `CostModel` (immutable): field weights per concrete type, `ListSizeSpec` per coordinate,
+- [x] `CostModel` (immutable): field weights per concrete type, `ListSizeSpec` per coordinate,
       argument / input-field / scalar / enum weights.
-- [ ] `CostModelCache`: single-entry identity cache (`schema → model`), thread-safe.
-- [ ] `WeightOverrides` from `Map<String, Double>`; unknown coordinates are an error.
-- [ ] `SchemaCostLinter` →
+- [x] `CostModelCache`: single-entry identity cache (`schema → model`), thread-safe.
+- [x] `WeightOverrides` from `Map<String, Double>`; unknown coordinates are an error.
+- [x] `SchemaCostLinter` →
   - ERROR: `slicingArguments` names an unknown or non-integer/non-list argument; `sizedFields`
     names an unknown or non-list child; `@listSize` on a non-list field without `sizedFields`;
     `assumedSize` + `slicingArguments` where a slicing argument has a default or
-    `requireOneSlicingArgument` is true (IBM rule); non-numeric weight.
-  - WARN: list field with no size information (falls back to default list size) — **except**
-    children covered by a parent's `sizedFields`; `@cost` on an interface field (ignored);
-    negative weight; `*Connection`-shaped return type without `sizedFields`.
+    `requireOneSlicingArgument` is true (IBM rule); non-numeric weight; weight override naming an
+    unknown or non-overridable coordinate (`unknown-weight-override`).
+  - WARN: list field with no size information, own or inherited from an interface (falls back to
+    default list size) — **only** when an item can cost something (object/interface/union items,
+    or scalar/enum items with a non-zero weight), and **except** children covered by a parent's
+    `sizedFields`; `@cost` on an interface field (ignored); negative weight; `*Connection`-shaped
+    return type without `sizedFields`; implemented interfaces declaring different `@listSize` for
+    the same field (`conflicting-interface-list-size`).
   - INFO: number of priced coordinates.
 
 Tests
@@ -839,6 +849,14 @@ Acceptance
 | D-21 | Sources, javadoc and GPG run only under `-Prelease`; failsafe only under `-Pit`; JaCoCo `prepare-agent` + `report` only (85 % `check` added in Phase 2) | Fast default `verify`. Consequence: javadoc errors surface only under `-Prelease` |
 | D-22 | `qlyro-maven-plugin` uses packaging `maven-plugin` now, with `goalPrefix=qlyro` and `skipErrorNoDescriptorsFound=true` until mojos exist (Phase 7) | Packaging fixed from the start |
 | D-23 | CI: an extra Spring Boot **4.1.3** compatibility job (graphql-java 25.0) alongside Boot 4.2.0 + graphql-java 26.0; `actions/checkout@v7`, `actions/setup-java@v6` (latest majors). Added `.gitattributes` (LF for `mvnw`, CRLF for `*.cmd`) so the wrapper runs on Linux runners when committed from Windows | Requested Boot 4.1 check; cross-platform wrapper |
+| D-24 | graphql-java APIs verified on **25.0 and 26.0** (`javap`: the 80 public members used have identical signatures; a runtime probe gives identical output): `getAppliedDirective(String)` on `GraphQLFieldDefinition`, `GraphQLObjectType`, `GraphQLScalarType`, `GraphQLEnumType`, `GraphQLArgument`, `GraphQLInputObjectField`; `GraphQLAppliedDirective.getArgument(String)`; `GraphQLAppliedDirectiveArgument.getArgumentValue()` / `getValue()`; `hasSetDefaultValue()`; `GraphQLSchema.getAllTypesAsList()` / `getImplementations(..)`; `GraphQLTypeUtil.unwrapAll/unwrapNonNull/isList/simplePrint`; `UnExecutableSchemaGenerator.makeUnExecutableSchema` and `SchemaGenerator` + `RuntimeWiring.MOCKED_WIRING`. Not used: `graphql.schema.idl.DirectiveInfo` (exists in 25.0, removed in 26.0). Tests build schemas with `UnExecutableSchemaGenerator` | §11; rule 3 |
+| D-25 | Applied-directive values on SDL-built schemas: `getArgumentValue()` holds the **literal AST** (`IntValue` for `@cost(weight: 5)`, `StringValue` for `"5.0"`, `ArrayValue`, `BooleanValue`). An omitted argument with a default is present with its default (`requireOneSlicingArgument` → `BooleanValue(true)`); an omitted one without a default is `isNotSet()`. `getValue()` coerces to Java (`Integer`, `String`, `List<String>`, `Boolean`). QLYRO reads the `@cost` weight from the raw value (literal or, in programmatic schemas, Java) through `WeightParser`, and `@listSize` through `getValue()`. Under the Int dialect `@cost(weight: "abc")` already fails schema building (`SchemaProblem`); under the IBM dialect it builds, and the linter reports `invalid-weight`. `@cost` on an interface field is not copied to the implementing fields | Dialect-independent reading (§6.2) |
+| D-26 | A numeric weight string is a decimal number with optional sign and exponent, surrounding whitespace allowed (`"2"`, `"2.0"`, `"-3.0"`, `"1e3"`). Rejected: `NaN`, `Infinity`, hex, Java suffixes (`2d`), and any value that is not finite as a `double` | §6.2 says "numeric String" without a grammar; `Double.parseDouble` alone accepts too much |
+| D-27 | Overridable coordinates: `Type.field` only for fields of **object** types; `Type` only for object, scalar and enum types. Interface/union/input coordinates, malformed keys and introspection names count as unknown: the linter reports ERROR `unknown-weight-override`, and `CostModelFactory` throws listing every bad key. Stripping Spring's `[...]` brackets is the starter's job (Phase 4) | An override on an interface field would be silently ignored, like `@cost` there (§6.3), so make it loud |
+| D-28 | Argument / input-field weights (§6.6): `@cost` on the argument or input field → override `qlyro.weights.[T]` for its named scalar/enum type `T` → `@cost` on `T` → default (0 scalar/enum, 1 input object). `CostModel.inputTypeWeight` for a scalar/enum type therefore equals its `typeWeight`. Input object types stay non-overridable (D-27). *(Revised after Phase 1 review: originally `@cost` only.)* | Owner decision: one override should price a scalar wherever it appears |
+| D-29 | Coordinates follow the GraphQL schema-coordinate syntax: `Type`, `Type.field`, `Type.field(arg:)`, input fields `Input.field`. `CostModel` stores fields of object **and** interface types. Interface-field weights are per implementation type and ignore `@cost` on the interface field. **`@listSize` fallback (§6.4):** an object-type field without its own `@listSize` uses the one on the same field of the first implemented interface declaring one, in `implements` order (graphql-java 25.0 and 26.0 both return `getInterfaces()` in declaration order, verified). Interface coordinates keep their declared spec. Lint WARN `conflicting-interface-list-size` when implemented interfaces declare different specs. *(Revised after Phase 1 review: originally no inheritance.)* | Owner decision: interface-level sizing should not have to be repeated on every implementation |
+| D-30 | Lint interpretations of §9 Phase 1: an "integer" slicing argument is built-in `Int` (custom integer scalars are an ERROR); dot paths go through non-list input objects; "a slicing argument has a default" means any element on the path has one. `unsized-list` is checked on object-type fields only (interfaces through their implementations), uses the effective `@listSize` (own or inherited, D-29), and fires only when an item can cost something: object/interface/union items, or scalar/enum items whose weight is non-zero (field override → field `@cost` → type override → type `@cost`; invalid weights count as 0). `sizedFields` coverage includes the implementations of an interface return type and inherited specs. "`*Connection`-shaped" means the unwrapped return type's name ends in `Connection`. INFO counts distinct coordinates carrying `@cost`, `@listSize` or an override. Findings are sorted ERROR → WARN → INFO, and each has a stable string `code` (constants on `SchemaCostLinter`). *(Revised after Phase 1 review: `unsized-list` narrowed; `unknown-weight-override` and `conflicting-interface-list-size` added to §9.)* | Spec leaves these details open; each rule has a test |
+| D-31 | Accepted build warnings: compiling `qlyro-core` against graphql-java **26.0** prints javac warnings such as `Cannot find annotation method 'value()' in type 'com.google.errorprone.annotations.DoNotCall'` (also `GwtCompatible`, `InlineMe`). They come from the Guava classes bundled in graphql-java under `graphql.com.google.common`, which still reference Guava's annotation classes that the jar does not include. They are harmless, do not fail the build, and do not appear on 25.0. No dependency is added to silence them (rule 4). Revisit only if `-Werror` is ever enabled | Not caused by QLYRO code; the alternative is an extra `provided` dependency in core |
 | D-NN | *(Claude Code appends verified facts and new decisions here)* | |
 
 ---

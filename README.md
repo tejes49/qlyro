@@ -37,6 +37,13 @@ dialect).
 ./mvnw -Pit verify     # integration tests (needs Docker)
 ```
 
+### Known build warnings
+
+Building against graphql-java 26 (`-Dqlyro.graphql-java.version=26.0`) prints a few javac warnings
+such as `Cannot find annotation method 'value()' in type 'com.google.errorprone.annotations.DoNotCall'`.
+They come from the Guava classes bundled inside graphql-java, are harmless, and do not affect the
+build or the artifacts.
+
 ## License
 
 [Apache License 2.0](LICENSE)
