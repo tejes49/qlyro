@@ -19,8 +19,13 @@ public final class AnalysisLimitExceededException extends RuntimeException {
         MAX_DEPTH
     }
 
+    /** The limit exceeded. */
     private final Limit limit;
+
+    /** Its configured maximum. */
     private final int max;
+
+    /** The value graphql-java reported, or {@code null} if it could not be read. */
     private final @Nullable Integer value;
 
     /**

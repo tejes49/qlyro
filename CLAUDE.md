@@ -79,7 +79,7 @@ Sections 6–8 are the **specification**. Section 9 is the **plan**.
 - [x] **Phase 0** — Build skeleton & CI
 - [x] **Phase 1** — Schema cost model (directives, weights, linter)
 - [x] **Phase 2** — Cost calculator + conformance suite
-- [ ] **Phase 3** — graphql-java instrumentation (measure/enforce, actual cost)
+- [x] **Phase 3** — graphql-java instrumentation (measure/enforce, actual cost)
 - [ ] **Phase 4** — Spring Boot starter → **release 0.1.0**
 - [ ] **Phase 5** — Budgets & rate limiting → **release 0.2.0**
 - [ ] **Phase 6** — Calibration advisor → **release 0.3.0**
@@ -170,7 +170,8 @@ io.github.tejes49.qlyro.core
 ├── budget/      CostBudget (SPI), BudgetDecision, BudgetSnapshot, BudgetPolicy, NoopBudget
 ├── engine/      QlyroInstrumentation, QlyroState, QlyroReport, QlyroContextKeys,
 │                QlyroErrors, QlyroErrorType
-├── event/       QlyroListener (SPI, default no-op methods)
+├── event/       QlyroListener (SPI, default no-op methods), OperationInfo, EstimatedEvent,
+│                RejectedEvent, ThrottledEvent
 ├── advisor/     (Phase 6) ListSizeRecorder, Log2Histogram, Advisor, Suggestion
 └── report/      (Phase 7) OperationSource, ManifestReader, CostReportGenerator, CostReport
 resources: META-INF/qlyro/directives-federation.graphqls, directives-ibm.graphqls
@@ -443,8 +444,9 @@ Sample seed data must match this exactly.
 
 - **measure** (default) — never rejects and never changes `data`/`errors`. Adds `extensions.cost`
   and headers (if enabled), emits metrics and "would-reject"/"would-throttle" events. With budgets
-  on, it consumes when the bucket can pay; if it cannot, it records `would-throttle` and does
-  **not** consume.
+  on, budget accounting mirrors enforce: an operation that enforce would reject at steps 1–3 of
+  §7.2 runs but is **not** charged (no consume, no refund). Any other operation consumes when the
+  bucket can pay; if it cannot, it records `would-throttle` and does **not** consume.
 - **enforce** — rejects per §7.2–7.3.
 
 ### 7.2 Check order in `beginExecuteOperation`
@@ -649,19 +651,19 @@ Acceptance
 **Goal:** a drop-in `Instrumentation` that works with plain graphql-java — no Spring.
 
 Tasks
-- [ ] `QlyroInstrumentation implements Instrumentation` — constructor
+- [x] `QlyroInstrumentation implements Instrumentation` — constructor
       `(QlyroConfig, CostBudget, List<QlyroListener>)`.
-- [ ] `createStateAsync` → `QlyroState`.
-- [ ] `beginExecuteOperation`: from `ExecutionContext` get schema, operation definition,
+- [x] `createStateAsync` → `QlyroState`.
+- [x] `beginExecuteOperation`: from `ExecutionContext` get schema, operation definition,
       fragments, coerced variables, `GraphQLContext`; build ENO; estimate; run the §7.2 checks;
       enforce → throw `AbortExecutionException(List.of(error))`; measure → emit events only.
-- [ ] `instrumentExecutionResult`: actual cost (query/mutation with data), refund, listener
+- [x] `instrumentExecutionResult`: actual cost (query/mutation with data), refund, listener
       `onCompleted`, add `extensions.cost` via `ExecutionResult.transform`, store `QlyroReport` in
       the `GraphQLContext` under `QlyroContextKeys.REPORT`.
-- [ ] `QlyroErrors` + `QlyroErrorType` (§7.3).
-- [ ] Listener isolation: exceptions from listeners are caught and logged at WARN once per
+- [x] `QlyroErrors` + `QlyroErrorType` (§7.3).
+- [x] Listener isolation: exceptions from listeners are caught and logged at WARN once per
       listener class; a request never fails because of a listener.
-- [ ] Client key read from `GraphQLContext` key `qlyro.clientKey`, default `anonymous`.
+- [x] Client key read from `GraphQLContext` key `qlyro.clientKey`, default `anonymous`.
 
 Tests (plain `GraphQL.newGraphQL(schema).instrumentation(...)`, bookstore with in-memory wiring)
 - `Home` → `extensions.cost.estimated = 162`, `actual = 42`.
@@ -863,6 +865,10 @@ Acceptance
 | D-35 | Actual-cost interpretations of §6.8: a non-list field of any type counts `n = 1` when non-null and 0 when null (scalars included, so a null `stock @cost(3)` costs 0); a **null element** of a non-null-shaped list is still charged its weight `w` (the resolver produced a slot) but no children; a null inner list counts 0; a key missing from the data counts 0; for IBM, `wf` is the max over possible types even for actual cost. `actual(…)` with non-map data returns the base cost only | §6.8 does not cover these; every choice keeps `actual ≤ estimated` (property test) |
 | D-36 | `CostBreakdown` entries are per coordinate: `count` = summed multiplicity, `cost` = inclusive cost of the field (its subtree), counted on the **winning** concrete-type branch only. Federation list arguments: the list weight is charged once **per nesting level** and each item at that same weight (§6.6); a single value supplied for a list-typed argument counts as a one-item list. Input objects supplied in an argument cost their weight (default 1) even when they only carry a slicing value, e.g. `paged(window: {page: {first: 6}})` = 6 + 2 | Spec gaps made explicit; each has a unit test |
 | D-37 | The calculator does not special-case subscriptions (base cost 0 by default); "no actual cost / no refund for subscriptions" (§6.8) is applied by the instrumentation in Phase 3. Conformance cases 10 and 18 also carry their estimates (11 and 162, from cases 9 and 15) so each actual-cost case checks both values. JaCoCo `check` on `qlyro-core`: BUNDLE line ratio ≥ 0.85 (97.7 % at the end of Phase 2) | §4 coverage rule |
+| D-38 | Phase 3 APIs verified on **25.0 and 26.0** (`javap` plus a runtime probe, identical output): `ExecutionContext.getGraphQLSchema/getOperationDefinition/getFragmentsByName/getCoercedVariables/getGraphQLContext`; `InstrumentationExecuteOperationParameters.getExecutionContext()`; `InstrumentationExecutionParameters.getGraphQLContext()` returns the **same** `GraphQLContext` object as the execution context; `createStateAsync` is called and its state is passed to both hooks. **`getNormalizedQueryTree()` is not reused:** graphql-java builds it with `Options.defaultOptions()` (max fields 100 000, depth unlimited), so QLYRO's limits would not apply; QLYRO builds its own ENO through `NormalizedOperations`. **Abort path:** when `beginExecuteOperation` throws `AbortExecutionException(Collection<GraphQLError>)`, no resolver runs and `instrumentExecutionResult` **is still called**, with `data` null and exactly those errors (type and extensions kept), and extensions can still be added (probe, plus the test `rejectedOperationStillProducesAReport`). `ExecutionResult.transform`, `SimpleInstrumentationContext.noOp()` and `GraphqlErrorBuilder` are unchanged | §11 Phase 3; rule 3 |
+| D-39 | Dependency added: `org.slf4j:slf4j-api` (compile, version from the Boot BOM: 2.0.20) in `qlyro-core`, for the listener-failure WARN (§4 "SLF4J API only"). graphql-java 25/26 no longer depend on SLF4J, so it does not come transitively. Without a logging backend SLF4J 2 falls back to a no-op logger after a one-time notice; nothing fails | Rule 5 |
+| D-40 | SPI shapes: `CostBudget.snapshot(key)` returns `Optional<BudgetSnapshot>` (empty for `NoopBudget`, which is what "snapshot empty" means); `BudgetDecision(consumed, remaining, retryAfterSeconds)`, with the seconds computed by the budget; `BudgetSnapshot(capacity, remaining, restoreRate)` and `BudgetPolicy(capacity, restoreRate)` hold whole points. Listener methods take **event records** so fields can be added later without breaking listeners: `EstimatedEvent(operation, estimate)`, `RejectedEvent(operation, reason, wouldReject, details)` (`details` = the error's extensions), `ThrottledEvent(operation, requested, decision, wouldThrottle)`, `onCompleted(QlyroReport)`, all sharing `OperationInfo(type, name, clientKey)`. `onRejected` covers checks 1–3; budget failures go to `onThrottled` only. `QlyroConfig` gains `responseExtensions` (§8 `qlyro.response.extensions`) | Evolvable SPI (§5.4) |
+| D-41 | Runtime interpretations of §7: **(a)** in measure mode every check runs and every failure is reported, and **budget accounting mirrors enforce**: an operation that enforce would reject at steps 1–3 (analysis limit, slicing violation, over the maximum) still runs and still gets `extensions.cost` and the would-reject event, but `tryConsume` is skipped and nothing is refunded. Only operations enforce would let through reach the budget step. When an analysis limit is hit there is also no estimate and no actual cost. *(Revised after Phase 3 review: originally such operations were charged.)* **(b)** With `NoopBudget` the budget step is skipped (charged 0); the `budget` block appears whenever the budget returns a snapshot. **(c)** Slicing: one error per violating field in a single `AbortExecutionException`, and one `onRejected` with the first error's details. **(d)** "Pure introspection" means every root field of the normalized operation starts with `__`. **(e)** A client key that is missing, blank or not a `String` becomes `anonymous`. **(f)** No data after consuming: the actual cost of null data is the base cost (D-35), so the usual `requested − ceil(actual)` already refunds everything except the base; the mutation base is kept the same way, with no special case. **(g)** Operations that fail parsing or validation never reach `beginExecuteOperation`: no report, no extensions, no events. **(h)** In `extensions.cost`, `estimated` is the requested points and `actual` is `ceil(actual)`. **(i)** Every QLYRO error carries `extensions.code`, and `classification` is the code. `QLYRO_ANALYSIS_LIMIT` adds `analysisLimit` (`max-fields` / `max-depth`) next to `limit` (the configured maximum) and `value` (nullable, D-32). The slicing message is `Field Query.search needs exactly one of the slicing arguments [first, last], got [first, last].` (§7.3 gives none). **(j)** A listener is isolated by catching `Exception` (not `Error`): WARN once per listener class, DEBUG afterwards | Spec gaps made explicit; each has a test in `QlyroInstrumentationTest` |
 | D-NN | *(Claude Code appends verified facts and new decisions here)* | |
 
 ---

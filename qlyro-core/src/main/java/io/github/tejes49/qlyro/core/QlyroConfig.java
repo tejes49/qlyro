@@ -21,6 +21,7 @@ import java.util.Objects;
  * @param maxDepth analysis limit: deepest field nesting in the normalized operation (§6.9)
  * @param maxListSize cap applied to every list size (§6.4)
  * @param skipIntrospection whether pure-introspection operations skip the budget (§7.2)
+ * @param responseExtensions whether results carry the {@code extensions.cost} block (§7.4)
  */
 public record QlyroConfig(
         Mode mode,
@@ -34,7 +35,8 @@ public record QlyroConfig(
         int maxFields,
         int maxDepth,
         int maxListSize,
-        boolean skipIntrospection) {
+        boolean skipIntrospection,
+        boolean responseExtensions) {
 
     private static final QlyroConfig DEFAULTS = builder().build();
 
@@ -53,6 +55,7 @@ public record QlyroConfig(
      * @param maxDepth depth limit, at least 1
      * @param maxListSize list size cap, at least 0
      * @param skipIntrospection whether introspection skips the budget
+     * @param responseExtensions whether results carry {@code extensions.cost}
      */
     public QlyroConfig {
         Objects.requireNonNull(mode, "mode");
@@ -70,7 +73,8 @@ public record QlyroConfig(
 
     /**
      * Returns the default configuration: measure mode, federation model, max cost 1000, default list
-     * size 50, base costs 0 / 10 / 0, no overrides, 10 000 fields, depth 30, list cap 100 000.
+     * size 50, base costs 0 / 10 / 0, no overrides, 10 000 fields, depth 30, list cap 100 000,
+     * introspection skips the budget, {@code extensions.cost} on.
      *
      * @return the defaults
      */
@@ -136,6 +140,7 @@ public record QlyroConfig(
         private int maxDepth = 30;
         private int maxListSize = 100_000;
         private boolean skipIntrospection = true;
+        private boolean responseExtensions = true;
 
         private Builder() {}
 
@@ -152,6 +157,7 @@ public record QlyroConfig(
             maxDepth = config.maxDepth;
             maxListSize = config.maxListSize;
             skipIntrospection = config.skipIntrospection;
+            responseExtensions = config.responseExtensions;
         }
 
         /**
@@ -287,6 +293,17 @@ public record QlyroConfig(
         }
 
         /**
+         * Sets whether results carry the {@code extensions.cost} block.
+         *
+         * @param responseExtensions flag
+         * @return this builder
+         */
+        public Builder responseExtensions(boolean responseExtensions) {
+            this.responseExtensions = responseExtensions;
+            return this;
+        }
+
+        /**
          * Builds the configuration.
          *
          * @return the validated configuration
@@ -305,7 +322,8 @@ public record QlyroConfig(
                     maxFields,
                     maxDepth,
                     maxListSize,
-                    skipIntrospection);
+                    skipIntrospection,
+                    responseExtensions);
         }
     }
 }

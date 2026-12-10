@@ -26,6 +26,7 @@ class QlyroConfigTest {
         assertThat(config.maxDepth()).isEqualTo(30);
         assertThat(config.maxListSize()).isEqualTo(100_000);
         assertThat(config.skipIntrospection()).isTrue();
+        assertThat(config.responseExtensions()).isTrue();
     }
 
     @Test
@@ -43,12 +44,14 @@ class QlyroConfigTest {
                 .maxDepth(5)
                 .maxListSize(1000)
                 .skipIntrospection(false)
+                .responseExtensions(false)
                 .build();
 
         assertThat(config.toBuilder().build()).isEqualTo(config);
         assertThat(config.baseCost(Operation.SUBSCRIPTION)).isEqualTo(3);
         assertThat(config.mode()).isEqualTo(Mode.ENFORCE);
         assertThat(config.costModel()).isEqualTo(CostModelKind.IBM);
+        assertThat(config.responseExtensions()).isFalse();
     }
 
     @Test
