@@ -1,0 +1,19 @@
+# Reference bookstore schema, CLAUDE.md §6.11. QLYRO registers the @cost / @listSize definitions.
+type Query {
+  products(first: Int = 20, after: String): ProductConnection!
+    @listSize(slicingArguments: ["first"], sizedFields: ["edges"])
+  featured: [Product!]! @listSize(assumedSize: 50)      # advisor demo (Phase 6)
+}
+type ProductConnection { edges: [ProductEdge!]!  pageInfo: PageInfo! }
+type ProductEdge { cursor: String!  node: Product! }
+type PageInfo { hasNextPage: Boolean!  endCursor: String }
+type Product {
+  id: ID!
+  name: String!
+  price: Money!
+  stock: Int! @cost(weight: 3)                          # calls the inventory service
+  reviews(first: Int!): [Review!]! @listSize(slicingArguments: ["first"])
+}
+type Money { amount: Float!  currency: String! }
+type Review { rating: Int!  author: User! }
+type User { name: String! }

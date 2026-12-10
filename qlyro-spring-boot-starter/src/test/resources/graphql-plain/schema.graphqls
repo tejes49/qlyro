@@ -1,0 +1,2 @@
+# No cost directives: works with or without QLYRO
+type Query { hello: String }

@@ -1,0 +1,16 @@
+spring:
+  application:
+    name: qlyro-bookstore
+  graphql:
+    graphiql:
+      enabled: true
+
+qlyro:
+  mode: enforce
+  max-operation-cost: 1000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, metrics

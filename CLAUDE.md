@@ -80,7 +80,7 @@ Sections 6–8 are the **specification**. Section 9 is the **plan**.
 - [x] **Phase 1** — Schema cost model (directives, weights, linter)
 - [x] **Phase 2** — Cost calculator + conformance suite
 - [x] **Phase 3** — graphql-java instrumentation (measure/enforce, actual cost)
-- [ ] **Phase 4** — Spring Boot starter → **release 0.1.0**
+- [x] **Phase 4** — Spring Boot starter → **release 0.1.0**
 - [ ] **Phase 5** — Budgets & rate limiting → **release 0.2.0**
 - [ ] **Phase 6** — Calibration advisor → **release 0.3.0**
 - [ ] **Phase 7** — Maven plugin → **release 0.4.0**
@@ -471,8 +471,8 @@ use classification `QlyroErrorType`.
 Messages: `Operation cost 1602 exceeds the maximum of 1000.` /
 `Cost budget exhausted: operation needs 162 points, 100 available. Retry in 2s.`
 
-HTTP status is whatever Spring for GraphQL returns for an aborted operation — determined by a
-Phase 4 test and documented (see D-6, §11).
+HTTP status is whatever Spring for GraphQL returns for an aborted operation: **200** under
+`Accept: application/json`, **400** under `application/graphql-response+json` (D-43, D-6).
 
 ### 7.4 `extensions.cost`
 
@@ -682,34 +682,34 @@ Acceptance
 **Goal:** add one dependency, get cost limits.
 
 Tasks
-- [ ] `QlyroProperties` (`@ConfigurationProperties("qlyro")`) +
+- [x] `QlyroProperties` (`@ConfigurationProperties("qlyro")`) +
       `spring-boot-configuration-processor` (IDE metadata).
-- [ ] `QlyroAutoConfiguration`: `@AutoConfiguration(before = GraphQlAutoConfiguration.class)`
+- [x] `QlyroAutoConfiguration`: `@AutoConfiguration(before = GraphQlAutoConfiguration.class)`
       (Boot 4 package — verify), `@ConditionalOnClass({GraphQL.class, GraphQlSource.class})`,
       `@ConditionalOnProperty(prefix = "qlyro", name = "enabled", matchIfMissing = true)`.
-- [ ] Beans: `QlyroConfig`, `CostBudget` (`NoopBudget` until Phase 5), `QlyroInstrumentation`
+- [x] Beans: `QlyroConfig`, `CostBudget` (`NoopBudget` until Phase 5), `QlyroInstrumentation`
       (verify Boot registers `Instrumentation` beans into `GraphQlSource`), a
       `GraphQlSourceBuilderCustomizer` adding the directive SDL resource when
       `register-directives=true`, a lint runner over the final schema
       (`SmartInitializingSingleton` + `GraphQlSource.schema()`), `QlyroWebGraphQlInterceptor`.
-- [ ] Interceptor (0.1.0 scope): `X-Qlyro-Cost` header from the `QlyroReport`.
-- [ ] `MicrometerQlyroListener` (only when a `MeterRegistry` bean exists):
+- [x] Interceptor (0.1.0 scope): `X-Qlyro-Cost` header from the `QlyroReport`.
+- [x] `MicrometerQlyroListener` (only when a `MeterRegistry` bean exists):
       `qlyro.cost.estimated`, `qlyro.cost.actual`, `qlyro.cost.delta` (DistributionSummary; tags
       `operation.type`, `outcome`), `qlyro.rejections` (Counter; tags `reason`, `mode`). No
       client-key tags; operation-name tag opt-in.
-- [ ] Sample `qlyro-samples/bookstore`: schema §6.11, in-memory data exactly as §6.11 (4 products,
+- [x] Sample `qlyro-samples/bookstore`: schema §6.11, in-memory data exactly as §6.11 (4 products,
       reviews [2, 0, 5, 1]), `qlyro.mode=enforce`, `max-operation-cost=1000`.
-- [ ] Integration tests (`@SpringBootTest(webEnvironment = RANDOM_PORT)` + `HttpGraphQlTester`):
+- [x] Integration tests (`@SpringBootTest(webEnvironment = RANDOM_PORT)` + `HttpGraphQlTester`):
   - `Home` → estimated 162, actual 42, header `X-Qlyro-Cost: 162`.
   - `first: 100` → `QLYRO_COST_LIMIT_EXCEEDED`.
   - **Record the HTTP status** for the aborted operation under `application/json` and
     `application/graphql-response+json`; document both in README and as a new decision in §10.
   - `ApplicationContextRunner`: disabled via property; absent when spring-graphql missing;
     `register-directives=false` respected; lint ERROR fails startup.
-- [ ] README v0.1: install, 60-second quick start, directives, config table, how cost is computed
+- [x] README v0.1: install, 60-second quick start, directives, config table, how cost is computed
       (summary of §6 + worked example), **measure → enforce rollout guide**, comparison with
       graphql-java's default complexity (13 vs 162).
-- [ ] CHANGELOG 0.1.0.
+- [x] CHANGELOG 0.1.0.
 
 Acceptance
 - Sample runs; ITs green on the Boot 4.0 and Boot 4.2 CI jobs.
@@ -869,6 +869,10 @@ Acceptance
 | D-39 | Dependency added: `org.slf4j:slf4j-api` (compile, version from the Boot BOM: 2.0.20) in `qlyro-core`, for the listener-failure WARN (§4 "SLF4J API only"). graphql-java 25/26 no longer depend on SLF4J, so it does not come transitively. Without a logging backend SLF4J 2 falls back to a no-op logger after a one-time notice; nothing fails | Rule 5 |
 | D-40 | SPI shapes: `CostBudget.snapshot(key)` returns `Optional<BudgetSnapshot>` (empty for `NoopBudget`, which is what "snapshot empty" means); `BudgetDecision(consumed, remaining, retryAfterSeconds)`, with the seconds computed by the budget; `BudgetSnapshot(capacity, remaining, restoreRate)` and `BudgetPolicy(capacity, restoreRate)` hold whole points. Listener methods take **event records** so fields can be added later without breaking listeners: `EstimatedEvent(operation, estimate)`, `RejectedEvent(operation, reason, wouldReject, details)` (`details` = the error's extensions), `ThrottledEvent(operation, requested, decision, wouldThrottle)`, `onCompleted(QlyroReport)`, all sharing `OperationInfo(type, name, clientKey)`. `onRejected` covers checks 1–3; budget failures go to `onThrottled` only. `QlyroConfig` gains `responseExtensions` (§8 `qlyro.response.extensions`) | Evolvable SPI (§5.4) |
 | D-41 | Runtime interpretations of §7: **(a)** in measure mode every check runs and every failure is reported, and **budget accounting mirrors enforce**: an operation that enforce would reject at steps 1–3 (analysis limit, slicing violation, over the maximum) still runs and still gets `extensions.cost` and the would-reject event, but `tryConsume` is skipped and nothing is refunded. Only operations enforce would let through reach the budget step. When an analysis limit is hit there is also no estimate and no actual cost. *(Revised after Phase 3 review: originally such operations were charged.)* **(b)** With `NoopBudget` the budget step is skipped (charged 0); the `budget` block appears whenever the budget returns a snapshot. **(c)** Slicing: one error per violating field in a single `AbortExecutionException`, and one `onRejected` with the first error's details. **(d)** "Pure introspection" means every root field of the normalized operation starts with `__`. **(e)** A client key that is missing, blank or not a `String` becomes `anonymous`. **(f)** No data after consuming: the actual cost of null data is the base cost (D-35), so the usual `requested − ceil(actual)` already refunds everything except the base; the mutation base is kept the same way, with no special case. **(g)** Operations that fail parsing or validation never reach `beginExecuteOperation`: no report, no extensions, no events. **(h)** In `extensions.cost`, `estimated` is the requested points and `actual` is `ceil(actual)`. **(i)** Every QLYRO error carries `extensions.code`, and `classification` is the code. `QLYRO_ANALYSIS_LIMIT` adds `analysisLimit` (`max-fields` / `max-depth`) next to `limit` (the configured maximum) and `value` (nullable, D-32). The slicing message is `Field Query.search needs exactly one of the slicing arguments [first, last], got [first, last].` (§7.3 gives none). **(j)** A listener is isolated by catching `Exception` (not `Error`): WARN once per listener class, DEBUG afterwards | Spec gaps made explicit; each has a test in `QlyroInstrumentationTest` |
+| D-42 | Spring Boot 4 verified on **4.0.10 and 4.2.0** (`javap`, jar listings): the GraphQL auto-configuration lives in artifact **`org.springframework.boot:spring-boot-graphql`**, package `org.springframework.boot.graphql.autoconfigure` (`GraphQlAutoConfiguration`, `GraphQlSourceBuilderCustomizer`), unchanged in 4.2.0. `GraphQlAutoConfiguration.graphQlSource(...)` takes `ObjectProvider<Instrumentation>` and passes `orderedStream()` to `SchemaResourceBuilder.instrumentation(List)`, so **every `Instrumentation` bean is registered** in `@Order`/`Ordered` order; QLYRO's bean has no order and does not depend on its position. **`schemaResources(...)` appends** (`Set.addAll` in `DefaultSchemaResourceGraphQlSourceBuilder`, spring-graphql 2.0.7 and 2.1.0), and Boot calls it with the application's files before the customizers run. `WebGraphQlResponse.getExecutionInput().getGraphQLContext()` gives the executed request's context (where `QlyroReport` is), and `getResponseHeaders()` is mutable. Boot 4 meter registries come from `org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration` / `export.simple.SimpleMetricsExportAutoConfiguration` (artifact `spring-boot-micrometer-metrics`) | §11 Phase 4; rule 3 |
+| D-43 | **HTTP status of a rejected operation** (enforce, `QLYRO_COST_LIMIT_EXCEEDED`, no `data`), measured in `BookstoreIT` and with curl against the sample: **`Accept: application/json` → 200**; **`Accept: application/graphql-response+json` → 400**. Allowed operations are 200 under both. QLYRO sets no status (D-6); Spring for GraphQL chooses it. Documented in the README. The same `BookstoreIT` passes on Boot **4.0.10** (spring-graphql 2.0.7, graphql-java 25.0), **4.1.3** (spring-graphql 2.0.7, graphql-java 25.0) and **4.2.0** (spring-graphql 2.1.0, graphql-java 26.0); the CI `integration-tests` job runs all three | Closes the D-6 / §7.3 question |
+| D-44 | Starter dependencies: `spring-boot-graphql` and `spring-graphql` **optional** (the application brings them; the auto-configuration backs off without `GraphQlSource`); `spring-web` **optional** (needed to compile against `HttpHeaders` in `WebGraphQlResponse`, which spring-graphql only has optionally; every web application has it); `micrometer-core` **optional**; `spring-boot-configuration-processor` optional **and** in `annotationProcessorPaths` (JDK 23+ no longer runs processors found on the class path); test: `spring-boot-starter-test`. Sample: `spring-boot-starter-actuator` (a `MeterRegistry` for the metrics IT; Phase 6 needs the actuator anyway) and `spring-boot-starter-test`. All versions come from the Boot BOM | Rule 5 |
+| D-45 | Starter interpretations: **(a)** the metrics listener lives in a second auto-configuration, `QlyroMetricsAutoConfiguration`, ordered `afterName` the Boot meter-registry auto-configurations so `@ConditionalOnBean(MeterRegistry)` sees the registry; listener beans reach `QlyroInstrumentation` through `ObjectProvider<QlyroListener>`. **(b)** Metric tags: `outcome` = `allowed` / `would_reject` / `rejected`; `reason` = `analysis_limit` / `slicing_argument_required` / `cost_limit_exceeded` / `throttled`; `mode` = `measure` / `enforce`; `operation.name` (opt-in) is `anonymous` for unnamed operations. `qlyro.cost.delta` = max(0, requested − ceil(actual)); operations without an estimate record nothing. **(c)** `X-Qlyro-Cost` is set whenever the operation was estimated, **including rejected ones** (e.g. 1602 for the over-max query), and is absent when it was never priced. **(d)** Lint runs once in `afterSingletonsInstantiated` on `GraphQlSource.schema()`: INFO and WARN findings are logged; ERRORs throw `IllegalStateException` listing every error (or are logged at ERROR with `fail-on-error=false`). An unknown `qlyro.weights` key is a lint ERROR, so it fails startup. **(e)** Weight keys keep their exact case only in bracket form (`qlyro.weights.[Query.search]`, or `qlyro.weights[Query.search]`). **(f)** The sample's executable jar has the classifier `exec`, so failsafe tests the plain jar. Its ITs use the JDK `HttpClient` (no extra test client) to control `Accept` and read the raw status | Spec gaps made explicit; each has a test |
 | D-NN | *(Claude Code appends verified facts and new decisions here)* | |
 
 ---

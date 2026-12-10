@@ -1,0 +1,6 @@
+# Lint ERRORs: an unknown slicing argument, and @listSize on a non-list field without sizedFields
+type Query {
+  items(first: Int): [Item] @listSize(slicingArguments: ["limit"])
+  item: Item @listSize(assumedSize: 5)
+}
+type Item { id: ID }

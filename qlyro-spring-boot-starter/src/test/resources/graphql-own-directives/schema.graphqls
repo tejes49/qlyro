@@ -1,0 +1,15 @@
+directive @cost(weight: Int!) on
+    ARGUMENT_DEFINITION | ENUM | FIELD_DEFINITION | INPUT_FIELD_DEFINITION | OBJECT | SCALAR
+
+directive @listSize(
+  assumedSize: Int
+  slicingArguments: [String!]
+  sizedFields: [String!]
+  requireOneSlicingArgument: Boolean = true
+) on FIELD_DEFINITION
+
+# Declares the directives itself (qlyro.schema.register-directives=false)
+type Query {
+  items(first: Int): [Item] @listSize(slicingArguments: ["first"])
+}
+type Item { id: ID  price: Int @cost(weight: 4) }
