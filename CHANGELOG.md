@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.2.0] - TBD
+## [0.2.0] - 2026-12-23
 
 Per-client points budgets: every operation is charged its estimated cost to the client's token
 bucket and refunded the difference to its actual cost.
