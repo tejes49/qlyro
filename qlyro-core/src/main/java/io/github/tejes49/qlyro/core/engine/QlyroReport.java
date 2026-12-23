@@ -30,6 +30,8 @@ import org.jspecify.annotations.Nullable;
  * @param charged points consumed from the client's budget
  * @param refunded points returned to the client's budget after execution
  * @param budget the client's bucket after the refund, or {@code null} without a budget
+ * @param retryAfterSeconds when the budget could not pay ({@link QlyroErrorType#THROTTLED}, also as a
+ *     would-throttle in measure mode), seconds until it could; 0 otherwise
  */
 public record QlyroReport(
         OperationInfo operation,
@@ -42,7 +44,8 @@ public record QlyroReport(
         boolean executed,
         long charged,
         long refunded,
-        @Nullable BudgetSnapshot budget) {
+        @Nullable BudgetSnapshot budget,
+        long retryAfterSeconds) {
 
     /**
      * Copies the violations.
@@ -58,12 +61,16 @@ public record QlyroReport(
      * @param charged points charged
      * @param refunded points refunded
      * @param budget bucket state, nullable
+     * @param retryAfterSeconds seconds until the budget could pay, 0 unless throttled
      */
     public QlyroReport {
         Objects.requireNonNull(operation, "operation");
         Objects.requireNonNull(mode, "mode");
         Objects.requireNonNull(costModel, "costModel");
         violations = List.copyOf(violations);
+        if (retryAfterSeconds < 0) {
+            throw new IllegalArgumentException("retryAfterSeconds must be at least 0, got " + retryAfterSeconds);
+        }
     }
 
     /**
@@ -73,6 +80,16 @@ public record QlyroReport(
      */
     public long requested() {
         return estimate == null ? 0 : estimate.points();
+    }
+
+    /**
+     * Returns whether the client's budget could not pay for the operation: it was rejected with
+     * {@code QLYRO_THROTTLED} (enforce mode) or ran as a would-throttle (measure mode).
+     *
+     * @return {@code true} if throttled or would-throttle
+     */
+    public boolean throttled() {
+        return violations.contains(QlyroErrorType.THROTTLED);
     }
 
     /**

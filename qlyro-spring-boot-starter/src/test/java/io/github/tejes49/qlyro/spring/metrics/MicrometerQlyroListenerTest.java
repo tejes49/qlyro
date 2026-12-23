@@ -44,7 +44,8 @@ class MicrometerQlyroListenerTest {
                 executed,
                 0,
                 0,
-                null);
+                null,
+                0);
     }
 
     @Test
@@ -87,7 +88,7 @@ class MicrometerQlyroListenerTest {
     @Test
     void operationsWithoutAnEstimateAreNotRecorded() {
         listener.onCompleted(new QlyroReport(
-                HOME, Mode.ENFORCE, CostModelKind.FEDERATION, 1000, null, null, List.of(), false, 0, 0, null));
+                HOME, Mode.ENFORCE, CostModelKind.FEDERATION, 1000, null, null, List.of(), false, 0, 0, null, 0));
 
         assertThat(registry.find("qlyro.cost.estimated").summary()).isNull();
     }

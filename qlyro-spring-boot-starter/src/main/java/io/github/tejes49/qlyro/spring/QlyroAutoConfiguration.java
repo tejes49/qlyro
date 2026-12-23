@@ -6,6 +6,7 @@ import io.github.tejes49.qlyro.core.budget.CostBudget;
 import io.github.tejes49.qlyro.core.budget.NoopBudget;
 import io.github.tejes49.qlyro.core.engine.QlyroInstrumentation;
 import io.github.tejes49.qlyro.core.event.QlyroListener;
+import io.github.tejes49.qlyro.spring.web.ClientKeyResolver;
 import io.github.tejes49.qlyro.spring.web.QlyroWebGraphQlInterceptor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -25,8 +26,9 @@ import org.springframework.graphql.execution.GraphQlSource;
  *
  * <p>Registers {@link QlyroInstrumentation} (Spring Boot adds every {@code Instrumentation} bean to
  * the {@code GraphQlSource}), adds QLYRO's directive definitions to the schema, lints the final schema
- * at startup, and adds the {@code X-Qlyro-Cost} header. Each bean backs off when the application
- * defines its own.
+ * at startup, and adds the {@code X-Qlyro-Cost} header (plus the client key and rate-limit headers
+ * when budgets are enabled, see {@code QlyroBudgetAutoConfiguration}). Each bean backs off when the
+ * application defines its own.
  */
 @AutoConfiguration(before = GraphQlAutoConfiguration.class)
 @ConditionalOnClass({GraphQL.class, GraphQlSource.class})
@@ -50,7 +52,8 @@ public class QlyroAutoConfiguration {
     }
 
     /**
-     * The points budget: none until budgets arrive in 0.2.0.
+     * The points budget when budgets are off ({@code qlyro.budget.enabled=false}, the default):
+     * none. {@code QlyroBudgetAutoConfiguration} supplies the real one when they are on.
      *
      * @return {@link NoopBudget#INSTANCE}
      */
@@ -107,14 +110,20 @@ public class QlyroAutoConfiguration {
     }
 
     /**
-     * Adds the {@code X-Qlyro-Cost} header to HTTP responses.
+     * Puts the client key into each request's {@code GraphQLContext} (when a {@link ClientKeyResolver}
+     * exists: budgets enabled, or an application bean) and adds the cost and rate-limit headers.
      *
-     * @param properties bound properties ({@code response.headers})
+     * @param properties bound properties ({@code response.headers}, {@code budget.anonymous-key})
+     * @param clientKeys the client-key resolver, if any
      * @return the interceptor
      */
     @Bean
     @ConditionalOnMissingBean
-    public QlyroWebGraphQlInterceptor qlyroWebGraphQlInterceptor(QlyroProperties properties) {
-        return new QlyroWebGraphQlInterceptor(properties.getResponse().isHeaders());
+    public QlyroWebGraphQlInterceptor qlyroWebGraphQlInterceptor(
+            QlyroProperties properties, ObjectProvider<ClientKeyResolver> clientKeys) {
+        return new QlyroWebGraphQlInterceptor(
+                properties.getResponse().isHeaders(),
+                clientKeys.getIfUnique(),
+                properties.getBudget().getAnonymousKey());
     }
 }

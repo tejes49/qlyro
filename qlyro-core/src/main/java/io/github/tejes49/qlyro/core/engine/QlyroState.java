@@ -30,6 +30,7 @@ public final class QlyroState implements InstrumentationState {
     final List<QlyroErrorType> violations = new ArrayList<>();
     boolean executed = true;
     long charged;
+    long retryAfterSeconds;
 
     QlyroState() {}
 }

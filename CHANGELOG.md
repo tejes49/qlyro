@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - TBD
+
+Per-client points budgets: every operation is charged its estimated cost to the client's token
+bucket and refunded the difference to its actual cost.
+
+### Added
+
+- Budgets (`qlyro.budget.*`, off by default): Bucket4j token buckets with capacity and greedy
+  refill; charge before execution, refund `requested − actual` after it; `QLYRO_THROTTLED` with
+  `retryAfterSeconds` when the bucket cannot pay, before any resolver runs.
+- Local store bounded by Caffeine (`local.max-clients`, `local.idle-timeout`) and Redis store
+  (`qlyro.budget.store=redis`) shared by every instance, through Bucket4j's compare-and-swap Lettuce
+  proxy manager with a Lettuce `RedisClient` bean or Spring Data Redis; keys expire once the bucket
+  would be full again.
+- Redis outage handling: every Redis wait bounded by `qlyro.budget.redis.timeout`; a circuit
+  breaker (`qlyro.budget.redis.retry-after-failure`) stops calling Redis after a failure and probes
+  it with one request at a time; `qlyro.budget.redis.on-failure=open|closed` serves uncharged or
+  rejects with `QLYRO_THROTTLED`; gauge `qlyro.budget.redis.available`.
+- `ClientKeyResolver` SPI with `header:<name>` (default `header:X-Api-Key`), `principal` (Spring
+  Security, MVC and WebFlux) and `remote-address`; requests without a key share
+  `qlyro.budget.anonymous-key`.
+- `BudgetPolicyResolver` SPI for per-client capacity and restore rate.
+- `RateLimit-Policy` and `RateLimit` headers (IETF draft-ietf-httpapi-ratelimit-headers-12),
+  `Retry-After` on throttled operations, and the `budget` block in `extensions.cost`.
+- Startup fails when `qlyro.max-operation-cost` is greater than `qlyro.budget.capacity`, and when
+  the Redis store lacks its libraries or a connection.
+- `QlyroReport.retryAfterSeconds()` and `QlyroReport.throttled()`.
+- The bookstore sample runs with budgets on.
+
+### Changed
+
+- `QlyroReport` has a new last component, `retryAfterSeconds`; code that calls its constructor
+  must pass it.
+- `QlyroWebGraphQlInterceptor` takes the client-key resolver and the anonymous key.
+- The starter now depends on `bucket4j_jdk17-core` and Caffeine.
+
 ## [0.1.0] - 2026-12-10
 
 First release: cost estimation, maximum-cost rejection and measure mode for graphql-java and
@@ -33,5 +69,6 @@ Spring Boot 4.
 - Multi-module Maven build with a BOM; CI on JDK 17, 21 and 25 against graphql-java 25.0 and 26.0,
   plus Spring Boot 4.1 and 4.2 compatibility jobs; release profile for Maven Central.
 
-[Unreleased]: https://github.com/tejes49/qlyro/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/tejes49/qlyro/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/tejes49/qlyro/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/tejes49/qlyro/releases/tag/v0.1.0

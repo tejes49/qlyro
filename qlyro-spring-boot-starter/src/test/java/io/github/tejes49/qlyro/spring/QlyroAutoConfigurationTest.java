@@ -20,7 +20,6 @@ import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.graphql.autoconfigure.GraphQlAutoConfiguration;
-import org.springframework.boot.graphql.autoconfigure.GraphQlSourceBuilderCustomizer;
 import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.graphql.execution.GraphQlSource;
@@ -91,7 +90,7 @@ class QlyroAutoConfigurationTest {
                     assertThat(context).hasNotFailed();
                     assertThat(context).doesNotHaveBean(QlyroInstrumentation.class);
                     assertThat(context).doesNotHaveBean(QlyroConfig.class);
-                    assertThat(context).doesNotHaveBean(GraphQlSourceBuilderCustomizer.class);
+                    assertThat(context).doesNotHaveBean("qlyroDirectivesCustomizer");
                     assertThat(context.getBean(GraphQlSource.class).schema().getDirective(QlyroDirectives.COST))
                             .isNull();
                 });

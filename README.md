@@ -3,14 +3,14 @@
 [![CI](https://github.com/tejes49/qlyro/actions/workflows/ci.yml/badge.svg)](https://github.com/tejes49/qlyro/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-**Shopify-style query cost limits for any graphql-java / Spring GraphQL API, in one dependency.**
+**Shopify-style query cost limits and points-based rate limiting for any graphql-java / Spring
+GraphQL API, in one dependency.**
 
-QLYRO prices every GraphQL operation **before any resolver runs** and rejects it if it is too
-expensive. After execution it measures the **actual** cost from the response. Field weights and
-list sizes come from the standard `@cost` / `@listSize` schema directives (IBM Cost Directive spec,
+QLYRO prices every GraphQL operation **before any resolver runs**, rejects it if it is too
+expensive, and (optionally) charges it to a **per-client points budget**. After execution it
+measures the **actual** cost from the response and refunds the difference. Field weights and list
+sizes come from the standard `@cost` / `@listSize` schema directives (IBM Cost Directive spec,
 Apollo Federation 2.9 dialect).
-
-> Per-client points budgets, refunds and `RateLimit` headers arrive in 0.2.0.
 
 ## Requirements
 
@@ -27,14 +27,14 @@ Maven:
 <dependency>
   <groupId>io.github.tejes49</groupId>
   <artifactId>qlyro-spring-boot-starter</artifactId>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
 </dependency>
 ```
 
 Gradle:
 
 ```kotlin
-implementation("io.github.tejes49:qlyro-spring-boot-starter:0.1.0")
+implementation("io.github.tejes49:qlyro-spring-boot-starter:0.2.0")
 ```
 
 Your application keeps its own `spring-boot-starter-graphql`; QLYRO uses whatever Spring for
@@ -189,14 +189,26 @@ graphql-java's `MaxQueryComplexityInstrumentation` counts each field once: it sc
 | `qlyro.analysis.max-fields` | `10000` | Most fields an operation may have |
 | `qlyro.analysis.max-depth` | `30` | Deepest nesting an operation may have |
 | `qlyro.analysis.max-list-size` | `100000` | Cap on every list size used in estimates |
-| `qlyro.skip-introspection` | `true` | Introspection-only operations skip the budget (0.2.0) |
+| `qlyro.skip-introspection` | `true` | Introspection-only operations skip the budget |
 | `qlyro.schema.register-directives` | `true` | Adds the `@cost` / `@listSize` definitions to the schema |
 | `qlyro.schema.directive-dialect` | `federation` | `federation` (`weight: Int!`) or `ibm` (`weight: String!`) |
 | `qlyro.lint.fail-on-error` | `true` | Lint errors fail startup; `false` logs them instead |
 | `qlyro.response.extensions` | `true` | Adds `extensions.cost` to responses |
-| `qlyro.response.headers` | `true` | Adds the `X-Qlyro-Cost` header |
+| `qlyro.response.headers` | `true` | Adds the `X-Qlyro-Cost` header (and the rate-limit headers, with budgets) |
 | `qlyro.metrics.enabled` | `true` | Records Micrometer metrics when a `MeterRegistry` exists |
 | `qlyro.metrics.operation-name-tag` | `false` | Tags metrics with the operation name (watch the cardinality) |
+| `qlyro.budget.enabled` | `false` | Charges every operation to a per-client points budget (see [Rate limiting](#rate-limiting)) |
+| `qlyro.budget.capacity` | `1000` | Most points a client's bucket holds; must be at least `max-operation-cost` |
+| `qlyro.budget.restore-rate` | `50` | Points restored per second |
+| `qlyro.budget.client-key` | `header:X-Api-Key` | `header:<name>`, `principal` or `remote-address` |
+| `qlyro.budget.anonymous-key` | `anonymous` | Bucket shared by requests without a client key |
+| `qlyro.budget.store` | `local` | `local` (this JVM) or `redis` (shared by all instances) |
+| `qlyro.budget.local.max-clients` | `100000` | Most buckets kept in memory (least recently used evicted) |
+| `qlyro.budget.local.idle-timeout` | `1h` | A bucket unused this long is dropped (it comes back full) |
+| `qlyro.budget.redis.key-prefix` | `qlyro:bucket:` | Prefix of the Redis keys |
+| `qlyro.budget.redis.timeout` | `1s` | Longest wait for Redis per step (connecting, one bucket operation) |
+| `qlyro.budget.redis.retry-after-failure` | `30s` | After a Redis failure, how long Redis is left alone before one request tries it again |
+| `qlyro.budget.redis.on-failure` | `open` | While Redis is unavailable: `open` serves operations uncharged, `closed` rejects them with `QLYRO_THROTTLED` |
 
 Weight keys contain dots, so wrap them in brackets. In YAML, quote them:
 
@@ -216,6 +228,7 @@ A rejected operation returns no `data` and one error with `extensions.code`. No 
 | `QLYRO_COST_LIMIT_EXCEEDED` | The estimate is over `max-operation-cost` | `estimatedCost`, `maxCost` |
 | `QLYRO_SLICING_ARGUMENT_REQUIRED` | A field with `requireOneSlicingArgument` did not get exactly one slicing argument | `coordinate`, `slicingArguments`, `provided` |
 | `QLYRO_ANALYSIS_LIMIT` | The operation has too many fields or is too deep | `limit`, `value`, `analysisLimit` |
+| `QLYRO_THROTTLED` | The client's budget cannot pay the estimate (budgets enabled) | `requestedCost`, `remaining`, `retryAfterSeconds` |
 
 ```json
 {
@@ -236,6 +249,122 @@ A rejected operation returns no `data` and one error with `extensions.code`. No 
 | `application/json` | **200** |
 | `application/graphql-response+json` | **400** (no `data` in the response) |
 
+## Rate limiting
+
+Since 0.2.0 each client can get a **points budget**, like Shopify's GraphQL API: a token bucket of
+`capacity` points that refills at `restore-rate` points per second. Every operation is charged its
+estimated cost before it runs, and the difference between estimate and actual cost is refunded
+afterwards, so clients pay for what they really fetched.
+
+```yaml
+qlyro:
+  mode: enforce
+  max-operation-cost: 1000
+  budget:
+    enabled: true
+    capacity: 1000          # must be >= max-operation-cost, or startup fails
+    restore-rate: 50        # points per second
+    client-key: header:X-Api-Key
+```
+
+With the bookstore `Home` query: the bucket starts at 1000, `Home` is charged 162 (838 left), its
+actual cost is 42, so 120 is refunded: **958** left. A client with only 100 points left gets
+`QLYRO_THROTTLED` and no resolver runs:
+
+```json
+{
+  "errors": [{
+    "message": "Cost budget exhausted: operation needs 162 points, 100 available. Retry in 2s.",
+    "extensions": { "code": "QLYRO_THROTTLED", "requestedCost": 162, "remaining": 100,
+                    "retryAfterSeconds": 2, "classification": "QLYRO_THROTTLED" }
+  }],
+  "extensions": { "cost": { "model": "federation", "mode": "enforce", "estimated": 162, "max": 1000,
+                            "budget": { "capacity": 1000, "remaining": 100, "restoreRate": 50 } } }
+}
+```
+
+Throttling is a GraphQL error, not HTTP 429: the status follows the same `Accept` rule as other
+rejections (see [Errors](#errors)).
+
+### Client keys
+
+`qlyro.budget.client-key` chooses whose bucket a request is charged to:
+
+| Value | Key |
+|---|---|
+| `header:<name>` (default `header:X-Api-Key`) | The header's value |
+| `principal` | The authenticated user's name (Spring Security; Spring MVC and WebFlux) |
+| `remote-address` | The client's IP address. `X-Forwarded-For` is **not** trusted; behind a proxy, let the server resolve the real address (`server.forward-headers-strategy`) |
+
+Requests without a key share one bucket, `qlyro.budget.anonymous-key`. That is convenient but lets
+anonymous clients starve each other; require a key at the edge if that matters. For anything else
+(an API-key lookup, a tenant id), define a `ClientKeyResolver` bean. To give clients different
+budgets (by plan, for example), define a `BudgetPolicyResolver` bean; a policy applies when a
+client's bucket is created.
+
+### Local or Redis
+
+- **`local`** (default): buckets in this JVM, in a Caffeine cache bounded by
+  `local.max-clients` and `local.idle-timeout`. With several instances behind a load balancer, each
+  has its own buckets, so a client effectively gets `capacity × instances`.
+- **`redis`**: one bucket per client shared by every instance (Bucket4j compare-and-swap on
+  Lettuce). Add `com.bucket4j:bucket4j_jdk17-lettuce` and either `spring-boot-starter-data-redis`
+  (QLYRO uses its Lettuce connection) or your own Lettuce `RedisClient` bean. Keys are
+  `qlyro:bucket:<client key>` and expire once the bucket would be full again. Startup fails if the
+  library or the connection is missing, rather than silently falling back to local buckets. The
+  application does start while Redis is down: QLYRO connects in the background.
+
+**When Redis goes down**, a circuit breaker keeps the outage from slowing every request:
+
+- Every wait for Redis is bounded by `qlyro.budget.redis.timeout` (default 1 s), for connecting
+  and for each bucket operation. A request that runs into the outage waits at most about that long
+  (one connect wait plus the bucket operation), whatever Lettuce's own timeouts are.
+- That failure opens the breaker for `qlyro.budget.redis.retry-after-failure` (default 30 s). Until
+  then Redis is not touched at all and operations follow `qlyro.budget.redis.on-failure`:
+  - `open` (default): served **uncharged**, without `RateLimit` headers or a `budget` block;
+  - `closed`: rejected with `QLYRO_THROTTLED` and `Retry-After` set to the time left in the window.
+- After the window, one request at a time tries Redis. If it works, charging resumes; if not, the
+  breaker opens for another window. Other requests keep following the policy meanwhile.
+- One WARN is logged when the breaker opens and one INFO when it closes. With Micrometer, the gauge
+  `qlyro.budget.redis.available` is 1 while Redis is used and 0 while the breaker is open.
+
+```xml
+<dependency>
+  <groupId>com.bucket4j</groupId>
+  <artifactId>bucket4j_jdk17-lettuce</artifactId>
+  <version>8.23.0</version>
+</dependency>
+```
+
+### Headers
+
+With budgets enabled, every priced response carries the IETF
+[RateLimit header fields](https://datatracker.ietf.org/doc/draft-ietf-httpapi-ratelimit-headers/)
+(draft 12), in points:
+
+```http
+X-Qlyro-Cost: 162
+RateLimit-Policy: "qlyro";q=1000;w=20
+RateLimit: "qlyro";a=958;w=1;c=42
+```
+
+- `RateLimit-Policy`: `q` is the capacity; `w` the seconds an empty bucket takes to refill.
+- `RateLimit`: `a` is the points available now; `w` the seconds until the bucket is full again; `c`
+  what this request finally cost (charged minus refunded), present only when it was charged.
+- `Retry-After: <seconds>` when the operation was throttled.
+
+The quota unit is QLYRO cost points. The draft has no registered unit for that, so no `qu`
+parameter is sent.
+
+### Measure mode
+
+In measure mode budgets are tracked but never enforced. An operation the bucket can pay for is
+charged and refunded as in enforce mode. One it cannot pay for still runs, is **not** charged, and is
+counted as `qlyro.rejections{reason=throttled, mode=measure}`; it gets the `RateLimit` headers but
+no `Retry-After`. Operations that enforce mode would reject for other reasons (too expensive,
+slicing, analysis limits) are never charged. So you can switch budgets on in measure mode, watch how
+often clients would be throttled, and then enforce.
+
 ## Metrics
 
 With Micrometer and a `MeterRegistry` (e.g. Spring Boot Actuator):
@@ -244,6 +373,7 @@ With Micrometer and a `MeterRegistry` (e.g. Spring Boot Actuator):
 |---|---|---|
 | `qlyro.cost.estimated`, `qlyro.cost.actual`, `qlyro.cost.delta` | distribution summary, points | `operation.type`, `outcome` (`allowed`, `would_reject`, `rejected`) |
 | `qlyro.rejections` | counter | `reason`, `mode` |
+| `qlyro.budget.redis.available` | gauge | none; 1 while the Redis budget uses Redis, 0 while its circuit breaker is open |
 
 Client keys are never used as tags.
 
@@ -263,12 +393,12 @@ Declare the directives in your schema yourself; the SDL is in `QlyroDirectives.F
 ## Sample
 
 `qlyro-samples/bookstore` is a runnable Spring Boot application with the schema and data of the
-worked example:
+worked example, in enforce mode with budgets on (1000 points, 50 per second, keyed by `X-Api-Key`):
 
 ```bash
 ./mvnw -pl qlyro-samples/bookstore -am install -DskipTests
 ./mvnw -pl qlyro-samples/bookstore spring-boot:run
-curl -i localhost:8080/graphql -H 'Content-Type: application/json' \
+curl -i localhost:8080/graphql -H 'Content-Type: application/json' -H 'X-Api-Key: demo' \
   -d '{"query":"{ products(first: 10) { edges { node { name stock } } } }"}'
 ```
 

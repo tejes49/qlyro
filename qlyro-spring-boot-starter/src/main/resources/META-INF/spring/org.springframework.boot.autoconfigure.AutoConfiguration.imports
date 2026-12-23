@@ -1,2 +1,3 @@
 io.github.tejes49.qlyro.spring.QlyroAutoConfiguration
+io.github.tejes49.qlyro.spring.budget.QlyroBudgetAutoConfiguration
 io.github.tejes49.qlyro.spring.metrics.QlyroMetricsAutoConfiguration

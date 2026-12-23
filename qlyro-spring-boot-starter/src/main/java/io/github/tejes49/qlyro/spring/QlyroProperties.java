@@ -5,6 +5,8 @@ import io.github.tejes49.qlyro.core.Mode;
 import io.github.tejes49.qlyro.core.QlyroConfig;
 import io.github.tejes49.qlyro.core.schema.QlyroDirectives;
 import io.github.tejes49.qlyro.core.schema.WeightOverrides;
+import io.github.tejes49.qlyro.spring.budget.RedisFailurePolicy;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -73,6 +75,9 @@ public class QlyroProperties {
 
     /** Micrometer metrics. */
     private final Metrics metrics = new Metrics();
+
+    /** Per-client points budgets ({@code qlyro.budget.*}). */
+    private final Budget budget = new Budget();
 
     /** Creates the defaults; Spring binds {@code qlyro.*} onto them. */
     public QlyroProperties() {}
@@ -279,6 +284,15 @@ public class QlyroProperties {
      */
     public Metrics getMetrics() {
         return metrics;
+    }
+
+    /**
+     * Returns the budget settings.
+     *
+     * @return budget settings
+     */
+    public Budget getBudget() {
+        return budget;
     }
 
     /** Base cost by operation type ({@code qlyro.base-cost.*}). */
@@ -596,6 +610,318 @@ public class QlyroProperties {
          */
         public void setOperationNameTag(boolean operationNameTag) {
             this.operationNameTag = operationNameTag;
+        }
+    }
+
+    /** Where budget buckets are kept ({@code qlyro.budget.store}). */
+    public enum Store {
+        /** In this JVM, bounded by {@code qlyro.budget.local.*}. */
+        LOCAL,
+        /** In Redis, shared by every instance (needs {@code bucket4j_jdk17-lettuce} and Lettuce). */
+        REDIS
+    }
+
+    /** Per-client points budgets ({@code qlyro.budget.*}, CLAUDE.md §7.6). */
+    public static class Budget {
+
+        /** Whether each client gets a points budget (token bucket) that operations are charged to. */
+        private boolean enabled = false;
+
+        /** Most points a client's bucket holds. Must be at least qlyro.max-operation-cost. */
+        private long capacity = 1000;
+
+        /** Points restored to a client's bucket per second. */
+        private long restoreRate = 50;
+
+        /**
+         * How the client key is found: "header:<name>", "principal" (Spring Security) or
+         * "remote-address". Ignored when the application defines a ClientKeyResolver bean.
+         */
+        private String clientKey = "header:X-Api-Key";
+
+        /** Bucket key used when no client key is found. All such clients share one bucket. */
+        private String anonymousKey = "anonymous";
+
+        /** Where buckets are kept. */
+        private Store store = Store.LOCAL;
+
+        private final Local local = new Local();
+
+        private final Redis redis = new Redis();
+
+        /** Creates the default budget settings. */
+        public Budget() {}
+
+        /**
+         * Returns whether budgets are enabled.
+         *
+         * @return {@code true} if enabled
+         */
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        /**
+         * Sets whether budgets are enabled.
+         *
+         * @param enabled {@code true} to enable
+         */
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        /**
+         * Returns the bucket capacity in points.
+         *
+         * @return capacity
+         */
+        public long getCapacity() {
+            return capacity;
+        }
+
+        /**
+         * Sets the bucket capacity in points.
+         *
+         * @param capacity capacity, at least 1
+         */
+        public void setCapacity(long capacity) {
+            this.capacity = capacity;
+        }
+
+        /**
+         * Returns the restore rate in points per second.
+         *
+         * @return restore rate
+         */
+        public long getRestoreRate() {
+            return restoreRate;
+        }
+
+        /**
+         * Sets the restore rate in points per second.
+         *
+         * @param restoreRate restore rate, at least 1
+         */
+        public void setRestoreRate(long restoreRate) {
+            this.restoreRate = restoreRate;
+        }
+
+        /**
+         * Returns the client-key source.
+         *
+         * @return {@code header:<name>}, {@code principal} or {@code remote-address}
+         */
+        public String getClientKey() {
+            return clientKey;
+        }
+
+        /**
+         * Sets the client-key source.
+         *
+         * @param clientKey {@code header:<name>}, {@code principal} or {@code remote-address}
+         */
+        public void setClientKey(String clientKey) {
+            this.clientKey = clientKey;
+        }
+
+        /**
+         * Returns the key used when no client key is found.
+         *
+         * @return anonymous key
+         */
+        public String getAnonymousKey() {
+            return anonymousKey;
+        }
+
+        /**
+         * Sets the key used when no client key is found.
+         *
+         * @param anonymousKey anonymous key
+         */
+        public void setAnonymousKey(String anonymousKey) {
+            this.anonymousKey = anonymousKey;
+        }
+
+        /**
+         * Returns where buckets are kept.
+         *
+         * @return the store
+         */
+        public Store getStore() {
+            return store;
+        }
+
+        /**
+         * Sets where buckets are kept.
+         *
+         * @param store the store
+         */
+        public void setStore(Store store) {
+            this.store = store;
+        }
+
+        /**
+         * Returns the local store settings.
+         *
+         * @return local store settings
+         */
+        public Local getLocal() {
+            return local;
+        }
+
+        /**
+         * Returns the Redis store settings.
+         *
+         * @return Redis store settings
+         */
+        public Redis getRedis() {
+            return redis;
+        }
+    }
+
+    /** Local bucket store ({@code qlyro.budget.local.*}). */
+    public static class Local {
+
+        /** Most client buckets kept in memory; the least recently used are evicted beyond it. */
+        private long maxClients = 100_000;
+
+        /** A client's bucket is dropped after this long without a request. */
+        private Duration idleTimeout = Duration.ofHours(1);
+
+        /** Creates the default local store settings. */
+        public Local() {}
+
+        /**
+         * Returns the most client buckets kept.
+         *
+         * @return max clients
+         */
+        public long getMaxClients() {
+            return maxClients;
+        }
+
+        /**
+         * Sets the most client buckets kept.
+         *
+         * @param maxClients max clients, at least 1
+         */
+        public void setMaxClients(long maxClients) {
+            this.maxClients = maxClients;
+        }
+
+        /**
+         * Returns the idle timeout.
+         *
+         * @return idle timeout
+         */
+        public Duration getIdleTimeout() {
+            return idleTimeout;
+        }
+
+        /**
+         * Sets the idle timeout.
+         *
+         * @param idleTimeout idle timeout, positive
+         */
+        public void setIdleTimeout(Duration idleTimeout) {
+            this.idleTimeout = idleTimeout;
+        }
+    }
+
+    /** Redis bucket store ({@code qlyro.budget.redis.*}). */
+    public static class Redis {
+
+        /** Prefix of the Redis keys holding buckets. */
+        private String keyPrefix = "qlyro:bucket:";
+
+        /**
+         * Longest wait for Redis in one step (opening the connection, or one bucket operation). One probe
+         * of an unavailable Redis costs at most about this much.
+         */
+        private Duration timeout = Duration.ofSeconds(1);
+
+        /** After a Redis failure, how long Redis is left alone before one request tries it again. */
+        private Duration retryAfterFailure = Duration.ofSeconds(30);
+
+        /**
+         * What happens to operations while Redis is unavailable: "open" serves them uncharged, "closed"
+         * rejects them with QLYRO_THROTTLED.
+         */
+        private RedisFailurePolicy onFailure = RedisFailurePolicy.OPEN;
+
+        /** Creates the default Redis store settings. */
+        public Redis() {}
+
+        /**
+         * Returns the key prefix.
+         *
+         * @return key prefix
+         */
+        public String getKeyPrefix() {
+            return keyPrefix;
+        }
+
+        /**
+         * Sets the key prefix.
+         *
+         * @param keyPrefix key prefix
+         */
+        public void setKeyPrefix(String keyPrefix) {
+            this.keyPrefix = keyPrefix;
+        }
+
+        /**
+         * Returns the Redis timeout.
+         *
+         * @return timeout
+         */
+        public Duration getTimeout() {
+            return timeout;
+        }
+
+        /**
+         * Sets the Redis timeout.
+         *
+         * @param timeout timeout, positive
+         */
+        public void setTimeout(Duration timeout) {
+            this.timeout = timeout;
+        }
+
+        /**
+         * Returns how long Redis is left alone after a failure.
+         *
+         * @return the circuit-breaker window
+         */
+        public Duration getRetryAfterFailure() {
+            return retryAfterFailure;
+        }
+
+        /**
+         * Sets how long Redis is left alone after a failure.
+         *
+         * @param retryAfterFailure the circuit-breaker window, positive
+         */
+        public void setRetryAfterFailure(Duration retryAfterFailure) {
+            this.retryAfterFailure = retryAfterFailure;
+        }
+
+        /**
+         * Returns the failure policy.
+         *
+         * @return the failure policy
+         */
+        public RedisFailurePolicy getOnFailure() {
+            return onFailure;
+        }
+
+        /**
+         * Sets the failure policy.
+         *
+         * @param onFailure the failure policy
+         */
+        public void setOnFailure(RedisFailurePolicy onFailure) {
+            this.onFailure = onFailure;
         }
     }
 }

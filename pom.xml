@@ -58,7 +58,7 @@
 
   <properties>
     <!-- CI-friendly version (flatten-maven-plugin resolves it in published POMs) -->
-    <revision>0.1.0-SNAPSHOT</revision>
+    <revision>0.2.0-SNAPSHOT</revision>
 
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>

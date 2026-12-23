@@ -8,6 +8,11 @@ spring:
 qlyro:
   mode: enforce
   max-operation-cost: 1000
+  budget:
+    enabled: true
+    capacity: 1000
+    restore-rate: 50
+    client-key: header:X-Api-Key
 
 management:
   endpoints:

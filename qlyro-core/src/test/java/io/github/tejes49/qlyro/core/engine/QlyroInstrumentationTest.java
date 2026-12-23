@@ -320,6 +320,8 @@ class QlyroInstrumentationTest {
             assertThat(report.charged()).isEqualTo(162);
             assertThat(report.refunded()).isEqualTo(120);
             assertThat(report.budget()).isEqualTo(new BudgetSnapshot(1000, 958, 50));
+            assertThat(report.throttled()).isFalse();
+            assertThat(report.retryAfterSeconds()).isZero();
             assertThat(run.cost())
                     .extractingByKey("budget", MAP)
                     .containsExactly(
@@ -351,6 +353,8 @@ class QlyroInstrumentationTest {
             });
             QlyroReport report = report(run);
             assertThat(report.violations()).containsExactly(QlyroErrorType.THROTTLED);
+            assertThat(report.throttled()).isTrue();
+            assertThat(report.retryAfterSeconds()).isEqualTo(2);
             assertThat(report.charged()).isZero();
             assertThat(run.cost()).containsEntry("estimated", 162L).doesNotContainKey("actual");
         }
@@ -370,6 +374,8 @@ class QlyroInstrumentationTest {
                     .satisfies(event -> assertThat(event.wouldThrottle()).isTrue());
             QlyroReport report = report(run);
             assertThat(report.violations()).containsExactly(QlyroErrorType.THROTTLED);
+            assertThat(report.throttled()).isTrue();
+            assertThat(report.retryAfterSeconds()).isPositive();
             assertThat(report.charged()).isZero();
             assertThat(report.refunded()).isZero();
             assertThat(run.cost()).containsEntry("actual", 42L);

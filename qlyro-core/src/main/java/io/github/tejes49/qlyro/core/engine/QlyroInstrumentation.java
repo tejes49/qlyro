@@ -200,6 +200,7 @@ public final class QlyroInstrumentation implements Instrumentation {
             return;
         }
         state.violations.add(QlyroErrorType.THROTTLED);
+        state.retryAfterSeconds = decision.retryAfterSeconds();
         boolean measure = config.mode() == Mode.MEASURE;
         listeners.notify(listener -> listener.onThrottled(new ThrottledEvent(operation, requested, decision, measure)));
         if (!measure) {
@@ -253,7 +254,8 @@ public final class QlyroInstrumentation implements Instrumentation {
                 state.executed,
                 state.charged,
                 refunded,
-                snapshot);
+                snapshot,
+                state.retryAfterSeconds);
         context.put(QlyroContextKeys.REPORT, report);
         listeners.notify(listener -> listener.onCompleted(report));
         return report;
