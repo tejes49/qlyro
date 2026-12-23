@@ -25,6 +25,7 @@ public class QlyroSchemaLintRunner implements SmartInitializingSingleton {
     private final ObjectProvider<GraphQlSource> graphQlSource;
     private final WeightOverrides overrides;
     private final boolean failOnError;
+    private volatile List<LintFinding> findings = List.of();
 
     /**
      * Creates the runner.
@@ -62,6 +63,7 @@ public class QlyroSchemaLintRunner implements SmartInitializingSingleton {
      */
     public List<LintFinding> check(GraphQLSchema schema) {
         List<LintFinding> findings = SchemaCostLinter.lint(schema, overrides);
+        this.findings = List.copyOf(findings);
         List<LintFinding> errors = findings.stream()
                 .filter(finding -> finding.severity() == LintSeverity.ERROR)
                 .toList();
@@ -85,6 +87,15 @@ public class QlyroSchemaLintRunner implements SmartInitializingSingleton {
                                     + "qlyro.lint.fail-on-error=false:\n",
                             "")));
         }
+        return findings;
+    }
+
+    /**
+     * Returns the findings of the last lint (for the actuator endpoint).
+     *
+     * @return the findings, empty before the schema was linted
+     */
+    public List<LintFinding> findings() {
         return findings;
     }
 }

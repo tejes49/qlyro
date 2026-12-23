@@ -9,6 +9,7 @@ import io.github.tejes49.qlyro.spring.budget.RedisFailurePolicy;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
@@ -78,6 +79,9 @@ public class QlyroProperties {
 
     /** Per-client points budgets ({@code qlyro.budget.*}). */
     private final Budget budget = new Budget();
+
+    /** Calibration advisor ({@code qlyro.advisor.*}). */
+    private final Advisor advisor = new Advisor();
 
     /** Creates the defaults; Spring binds {@code qlyro.*} onto them. */
     public QlyroProperties() {}
@@ -293,6 +297,109 @@ public class QlyroProperties {
      */
     public Budget getBudget() {
         return budget;
+    }
+
+    /**
+     * Returns the calibration-advisor settings.
+     *
+     * @return the advisor settings
+     */
+    public Advisor getAdvisor() {
+        return advisor;
+    }
+
+    /** Calibration advisor ({@code qlyro.advisor.*}). */
+    public static class Advisor {
+
+        /**
+         * Whether to record observed list sizes from executed operations and suggest @listSize values
+         * (exposed through the "qlyro" actuator endpoint).
+         */
+        private boolean enabled = true;
+
+        /** Observed lists per field needed before a size is suggested. */
+        private int minSamples = 200; // literal, so the configuration metadata shows it (= Advisor.DEFAULT_MIN_SAMPLES)
+
+        /** Factor applied to the 95th percentile of observed sizes before rounding up. */
+        private double headroom = 1.25; // literal for the metadata (= Advisor.DEFAULT_HEADROOM)
+
+        /** How often to log a summary of the suggestions at INFO; unset (the default) logs nothing. */
+        private @Nullable Duration logInterval;
+
+        /** Creates the defaults. */
+        public Advisor() {}
+
+        /**
+         * Returns whether the advisor records observed sizes.
+         *
+         * @return whether it is enabled
+         */
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        /**
+         * Sets whether the advisor records observed sizes.
+         *
+         * @param enabled whether it is enabled
+         */
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        /**
+         * Returns the observed lists needed before a size is suggested.
+         *
+         * @return the minimum sample count
+         */
+        public int getMinSamples() {
+            return minSamples;
+        }
+
+        /**
+         * Sets the observed lists needed before a size is suggested.
+         *
+         * @param minSamples the minimum sample count, at least 1
+         */
+        public void setMinSamples(int minSamples) {
+            this.minSamples = minSamples;
+        }
+
+        /**
+         * Returns the factor applied to the 95th percentile.
+         *
+         * @return the headroom
+         */
+        public double getHeadroom() {
+            return headroom;
+        }
+
+        /**
+         * Sets the factor applied to the 95th percentile.
+         *
+         * @param headroom the headroom, at least 1
+         */
+        public void setHeadroom(double headroom) {
+            this.headroom = headroom;
+        }
+
+        /**
+         * Returns how often a summary is logged.
+         *
+         * @return the interval, or {@code null} for never
+         */
+        public @Nullable Duration getLogInterval() {
+            return logInterval;
+        }
+
+        /**
+         * Sets how often a summary is logged.
+         *
+         * @param logInterval the interval, or {@code null} for never
+         */
+        public void setLogInterval(@Nullable Duration logInterval) {
+            this.logInterval = logInterval;
+        }
     }
 
     /** Base cost by operation type ({@code qlyro.base-cost.*}). */

@@ -10,6 +10,8 @@ import graphql.language.OperationDefinition;
 import io.github.tejes49.qlyro.core.CostModelKind;
 import io.github.tejes49.qlyro.core.Mode;
 import io.github.tejes49.qlyro.core.QlyroConfig;
+import io.github.tejes49.qlyro.core.advisor.ListSizeRecorder;
+import io.github.tejes49.qlyro.core.advisor.Log2Histogram;
 import io.github.tejes49.qlyro.core.budget.BudgetDecision;
 import io.github.tejes49.qlyro.core.budget.BudgetSnapshot;
 import io.github.tejes49.qlyro.core.budget.CostBudget;
@@ -572,6 +574,86 @@ class QlyroInstrumentationTest {
     }
 
     @Nested
+    class Advisor {
+
+        private final ListSizeRecorder recorder = new ListSizeRecorder();
+
+        private Instrumentation advised(QlyroConfig config) {
+            return new QlyroInstrumentation(config, NoopBudget.INSTANCE, List.of(), recorder);
+        }
+
+        @Test
+        void recordsListSizesAndCostsOfAnExecutedOperation() {
+            bookstore.execute(advised(ENFORCE), Bookstore.HOME);
+
+            assertThat(recorder.sizes()).containsOnlyKeys("Query.products", "Product.reviews");
+            ListSizeRecorder.Sizes products = recorder.sizes().get("Query.products");
+            assertThat(products.slicedSamples()).isEqualTo(1);
+            assertThat(products.requestedTotal()).isEqualTo(10);
+            assertThat(products.returnedTotal()).isEqualTo(4);
+            ListSizeRecorder.Sizes reviews = recorder.sizes().get("Product.reviews");
+            assertThat(reviews.slicedSamples()).isEqualTo(4);
+            assertThat(reviews.requestedTotal()).isEqualTo(20);
+            assertThat(reviews.returnedTotal()).isEqualTo(8);
+            assertThat(recorder.operations()).isEqualTo(1);
+            ListSizeRecorder.CostDelta root = recorder.costs().get("Query.products");
+            assertThat(root.estimated()).isEqualTo(162);
+            assertThat(root.actual()).isEqualTo(42);
+        }
+
+        @Test
+        void recordsAssumedSizes() {
+            bookstore.execute(advised(ENFORCE), "{ featured { name } }");
+            bookstore.execute(advised(ENFORCE), "{ featured { name } }");
+
+            Log2Histogram featured = recorder.sizes().get("Query.featured").assumed();
+            assertThat(featured.count()).isEqualTo(2);
+            assertThat(featured.max()).isEqualTo(4);
+        }
+
+        @Test
+        void recordsNothingForARejectedOperation() {
+            Run run = bookstore.execute(advised(ENFORCE), Bookstore.HOME_100);
+
+            assertThat(report(run).rejected()).isTrue();
+            assertThat(recorder.sizes()).isEmpty();
+            assertThat(recorder.operations()).isZero();
+        }
+
+        @Test
+        void recordsAnOperationMeasureModeLetsThrough() {
+            bookstore.execute(advised(MEASURE), Bookstore.HOME_100);
+
+            assertThat(recorder.sizes().get("Query.products").requestedTotal()).isEqualTo(100);
+            assertThat(recorder.operations()).isEqualTo(1);
+        }
+
+        @Test
+        void recordsNothingForSubscriptionsOrOperationsWithoutData() {
+            bookstore.execute(advised(ENFORCE), "subscription { productAdded { name } }");
+            bookstore.execute(advised(ENFORCE), Bookstore.HOME, Map.of(Bookstore.FAIL_PRODUCTS, true));
+
+            assertThat(recorder.sizes()).isEmpty();
+            assertThat(recorder.operations()).isZero();
+        }
+
+        @Test
+        void withoutARecorderNoBreakdownIsComputed() {
+            Run plain = bookstore.execute(qlyro(ENFORCE, NoopBudget.INSTANCE), Bookstore.HOME);
+            Run advisedRun = bookstore.execute(advised(ENFORCE), Bookstore.HOME);
+
+            assertThat(report(plain).estimate().breakdown()).isNull();
+            assertThat(report(plain).actual().breakdown()).isNull();
+            assertThat(report(advisedRun).estimate().breakdown()).isNotNull();
+            assertThat(run(advisedRun)).isEqualTo(run(plain)); // same response and extensions
+        }
+
+        private Object run(Run run) {
+            return run.result().toSpecification();
+        }
+    }
+
+    @Nested
     class Listeners {
 
         @Test
@@ -597,6 +679,7 @@ class QlyroInstrumentationTest {
                     MEASURE,
                     NoopBudget.INSTANCE,
                     List.of(broken, listener),
+                    null,
                     (failed, e) -> warnings.add(failed.getClass().getName() + ": " + e.getMessage()));
 
             Run first = bookstore.execute(instrumentation, Bookstore.HOME);

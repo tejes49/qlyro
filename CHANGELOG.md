@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - TBD
+
+Calibration advisor: QLYRO watches real responses and suggests `@listSize(assumedSize: …)` values.
+
+### Added
+
+- `ListSizeRecorder` (core): while the actual cost is computed, records the length of every list in
+  the response per field — a `Log2Histogram` for fields sized by `assumedSize` or the default list
+  size, requested-versus-returned totals for fields sized by slicing arguments — plus the estimated
+  and actual cost per field. Nothing is recorded for rejected operations, subscriptions or operations
+  without data. Lock-free, bounded by the schema size.
+- `Advisor` (core): `niceRound(p95 × headroom)` suggestions once a field has `min-samples`
+  observations, flagged `OVER_ESTIMATING` or `UNDER_ESTIMATING`, and rendered as SDL.
+- `qlyro` actuator endpoint (needs Spring Boot Actuator; not exposed by default):
+  `/actuator/qlyro` (configuration, lint findings, top 20 fields by estimate-versus-actual cost),
+  `/actuator/qlyro/advisor` (JSON) and `/actuator/qlyro/sdl` (plain text).
+- Properties `qlyro.advisor.enabled` (true), `qlyro.advisor.min-samples` (200),
+  `qlyro.advisor.headroom` (1.25) and `qlyro.advisor.log-interval` (periodic INFO summary, off).
+- `QlyroInstrumentation(config, budget, listeners, recorder)`; `CostCalculator.actual(…, observer)`
+  with the `ListSizeObserver` interface; `QlyroSchemaLintRunner.findings()`.
+- The sample exposes the `qlyro` endpoint.
+
+### Changed
+
+- With the advisor enabled (the default) the estimate and actual cost also compute a per-field
+  breakdown. With `qlyro.advisor.enabled=false` the request path is unchanged from 0.2.0.
+- Breakdowns allocate less: an instance with one concrete type adds straight into its parent.
+
 ## [0.2.0] - 2026-12-23
 
 Per-client points budgets: every operation is charged its estimated cost to the client's token
@@ -72,6 +100,7 @@ Spring Boot 4.
 - Multi-module Maven build with a BOM; CI on JDK 17, 21 and 25 against graphql-java 25.0 and 26.0,
   plus Spring Boot 4.1 and 4.2 compatibility jobs; release profile for Maven Central.
 
-[Unreleased]: https://github.com/tejes49/qlyro/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/tejes49/qlyro/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/tejes49/qlyro/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/tejes49/qlyro/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/tejes49/qlyro/releases/tag/v0.1.0

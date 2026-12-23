@@ -2,12 +2,17 @@ package io.github.tejes49.qlyro.spring;
 
 import graphql.GraphQL;
 import io.github.tejes49.qlyro.core.QlyroConfig;
+import io.github.tejes49.qlyro.core.advisor.Advisor;
+import io.github.tejes49.qlyro.core.advisor.ListSizeRecorder;
 import io.github.tejes49.qlyro.core.budget.CostBudget;
 import io.github.tejes49.qlyro.core.budget.NoopBudget;
 import io.github.tejes49.qlyro.core.engine.QlyroInstrumentation;
 import io.github.tejes49.qlyro.core.event.QlyroListener;
+import io.github.tejes49.qlyro.spring.advisor.QlyroAdvisor;
+import io.github.tejes49.qlyro.spring.advisor.QlyroAdvisorLogSummary;
 import io.github.tejes49.qlyro.spring.web.ClientKeyResolver;
 import io.github.tejes49.qlyro.spring.web.QlyroWebGraphQlInterceptor;
+import java.util.Objects;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -69,14 +74,69 @@ public class QlyroAutoConfiguration {
      * @param config configuration
      * @param budget points budget
      * @param listeners every {@link QlyroListener} bean, in order
+     * @param recorder the advisor's recorder, absent when {@code qlyro.advisor.enabled=false}
      * @return the instrumentation
      */
     @Bean
     @ConditionalOnMissingBean
     public QlyroInstrumentation qlyroInstrumentation(
-            QlyroConfig config, CostBudget budget, ObjectProvider<QlyroListener> listeners) {
+            QlyroConfig config,
+            CostBudget budget,
+            ObjectProvider<QlyroListener> listeners,
+            ObjectProvider<ListSizeRecorder> recorder) {
         return new QlyroInstrumentation(
-                config, budget, listeners.orderedStream().toList());
+                config, budget, listeners.orderedStream().toList(), recorder.getIfUnique());
+    }
+
+    /**
+     * Collects observed list sizes for the calibration advisor ({@code qlyro.advisor.enabled}, on by
+     * default). Bounded by the schema size.
+     *
+     * @return the recorder
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "qlyro.advisor", name = "enabled", matchIfMissing = true)
+    public ListSizeRecorder qlyroListSizeRecorder() {
+        return new ListSizeRecorder();
+    }
+
+    /**
+     * The calibration advisor for the live schema.
+     *
+     * @param graphQlSource the application's GraphQL source
+     * @param config configuration
+     * @param recorder the observations
+     * @param properties bound properties ({@code advisor.min-samples}, {@code advisor.headroom})
+     * @return the advisor
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "qlyro.advisor", name = "enabled", matchIfMissing = true)
+    public QlyroAdvisor qlyroAdvisor(
+            ObjectProvider<GraphQlSource> graphQlSource,
+            QlyroConfig config,
+            ListSizeRecorder recorder,
+            QlyroProperties properties) {
+        QlyroProperties.Advisor settings = properties.getAdvisor();
+        return new QlyroAdvisor(
+                graphQlSource, config, recorder, new Advisor(settings.getMinSamples(), settings.getHeadroom()));
+    }
+
+    /**
+     * Logs a summary of the suggestions every {@code qlyro.advisor.log-interval} (off by default).
+     *
+     * @param advisor the advisor
+     * @param properties bound properties
+     * @return the summary logger
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "qlyro.advisor", name = "enabled", matchIfMissing = true)
+    @ConditionalOnProperty(prefix = "qlyro.advisor", name = "log-interval")
+    public QlyroAdvisorLogSummary qlyroAdvisorLogSummary(QlyroAdvisor advisor, QlyroProperties properties) {
+        return new QlyroAdvisorLogSummary(
+                advisor, Objects.requireNonNull(properties.getAdvisor().getLogInterval()));
     }
 
     /**

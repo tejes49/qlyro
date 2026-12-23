@@ -96,6 +96,33 @@ final class EstimatedSizes implements SizeSource {
         return clamp(config.defaultListSize());
     }
 
+    /**
+     * The size slicing arguments give a field, as the estimate resolves it: {@code max(P)} over the
+     * supplied or defaulted slicing values, clamped; {@code null} when the field has no slicing
+     * arguments or none of them has a value (the estimate then falls back to {@code assumedSize} or
+     * the default list size).
+     */
+    static @Nullable Double slicingSize(FieldSite site, QlyroConfig config) {
+        ListSizeSpec spec = site.listSize();
+        if (spec == null || spec.slicingArguments().isEmpty()) {
+            return null;
+        }
+        double max = Double.NEGATIVE_INFINITY;
+        boolean found = false;
+        Map<String, Object> arguments = site.field().getResolvedArguments();
+        for (String path : spec.slicingArguments()) {
+            Double value = sliceValue(arguments, path);
+            if (value != null) {
+                found = true;
+                max = Math.max(max, value);
+            }
+        }
+        if (!found) {
+            return null;
+        }
+        return Double.isNaN(max) || max < 0 ? 0 : Math.min(max, config.maxListSize());
+    }
+
     /** Coerced value at a dot path: an integer counts as its value, a list as its length, else null. */
     private static @Nullable Double sliceValue(Map<String, Object> arguments, String path) {
         Object value = arguments;

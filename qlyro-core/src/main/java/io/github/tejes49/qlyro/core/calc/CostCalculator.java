@@ -97,11 +97,37 @@ public final class CostCalculator {
             QlyroConfig config,
             @Nullable Object data,
             boolean withBreakdown) {
+        return actual(operation, model, config, data, withBreakdown, null);
+    }
+
+    /**
+     * Computes the actual cost of an executed operation from its response data, reporting every list
+     * length found to an observer (calibration, §9 Phase 6). Without an observer this is exactly
+     * {@link #actual(ExecutableNormalizedOperation, CostModel, QlyroConfig, Object, boolean)}.
+     *
+     * @param operation the normalized operation that was executed
+     * @param model the schema's cost model
+     * @param config cost model kind and base costs
+     * @param data the response's {@code data}; {@code null} if none
+     * @param withBreakdown whether to include a {@link CostBreakdown}
+     * @param observer receives observed list lengths; {@code null} for none
+     * @return the actual cost; only the base cost when there is no data
+     */
+    public static CostResult actual(
+            ExecutableNormalizedOperation operation,
+            CostModel model,
+            QlyroConfig config,
+            @Nullable Object data,
+            boolean withBreakdown,
+            @Nullable ListSizeObserver observer) {
         double base = config.baseCost(operation.getOperation());
         if (!(data instanceof Map<?, ?>)) {
             return new CostResult(base, List.of(), withBreakdown ? new CostBreakdown(Map.of()) : null);
         }
         Walk walk = new Walk(model, config, new ActualSizes(data), withBreakdown);
+        if (observer != null) {
+            walk.probe = new SizeProbe(observer, config);
+        }
         return new CostResult(walk.operation(operation), List.of(), walk.breakdown());
     }
 
@@ -116,6 +142,7 @@ public final class CostCalculator {
         private final @Nullable Tally tally;
         private final Map<ExecutableNormalizedField, Map<String, FieldSite>> sites = new IdentityHashMap<>();
         private final Map<FieldSite, Double> argumentCosts = new IdentityHashMap<>();
+        private @Nullable SizeProbe probe;
 
         Walk(CostModel model, QlyroConfig config, SizeSource sizes, boolean withBreakdown) {
             this.model = model;
@@ -152,6 +179,9 @@ public final class CostCalculator {
                 return 0; // __typename and introspection: free, not traversed
             }
             FieldSite site = site(field, parentType);
+            if (probe != null && context != null) {
+                probe.observe(site, context);
+            }
             List<SizeSource.Instance> instances = context == null ? null : sizes.instances(site, context);
             if (instances == null) {
                 return 0;
@@ -165,8 +195,11 @@ public final class CostCalculator {
                 double best = 0;
                 Tally bestTally = null;
                 boolean first = true;
+                // one concrete type at multiplicity 1 (nearly every instance of an actual-cost walk):
+                // nothing to choose or scale, so children add straight into the parent's tally
+                boolean direct = into != null && types.size() == 1 && instance.multiplicity() == 1;
                 for (String type : types) {
-                    Tally branch = into == null ? null : new Tally();
+                    Tally branch = into == null ? null : direct ? into : new Tally();
                     double children = children(field, type, instance.context(), branch);
                     double item = federation ? site.weights().get(type) + children : children;
                     if (first || item > best) {
@@ -177,7 +210,7 @@ public final class CostCalculator {
                 }
                 sum += instance.multiplicity() * best;
                 count += instance.multiplicity();
-                if (into != null && bestTally != null) {
+                if (into != null && bestTally != null && !direct) {
                     into.addScaled(bestTally, instance.multiplicity());
                 }
             }

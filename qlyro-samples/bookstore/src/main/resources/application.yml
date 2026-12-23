@@ -18,4 +18,5 @@ management:
   endpoints:
     web:
       exposure:
-        include: health, metrics
+        # qlyro: the calibration advisor (/actuator/qlyro, /actuator/qlyro/advisor, /actuator/qlyro/sdl)
+        include: health, metrics, qlyro

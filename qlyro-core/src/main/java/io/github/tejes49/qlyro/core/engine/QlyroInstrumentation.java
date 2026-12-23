@@ -17,6 +17,7 @@ import graphql.normalized.ExecutableNormalizedField;
 import graphql.normalized.ExecutableNormalizedOperation;
 import io.github.tejes49.qlyro.core.Mode;
 import io.github.tejes49.qlyro.core.QlyroConfig;
+import io.github.tejes49.qlyro.core.advisor.ListSizeRecorder;
 import io.github.tejes49.qlyro.core.budget.BudgetDecision;
 import io.github.tejes49.qlyro.core.budget.BudgetSnapshot;
 import io.github.tejes49.qlyro.core.budget.CostBudget;
@@ -66,6 +67,18 @@ public final class QlyroInstrumentation implements Instrumentation {
     private final CostBudget budget;
     private final Listeners listeners;
     private final CostModelCache models;
+    private final @Nullable ListSizeRecorder recorder;
+
+    /**
+     * Creates the instrumentation without the calibration advisor.
+     *
+     * @param config the configuration
+     * @param budget the points budget; {@link NoopBudget#INSTANCE} for none
+     * @param listeners notified about every operation; may be empty
+     */
+    public QlyroInstrumentation(QlyroConfig config, CostBudget budget, List<QlyroListener> listeners) {
+        this(config, budget, listeners, null, Listeners.LOG_WARNING);
+    }
 
     /**
      * Creates the instrumentation.
@@ -73,20 +86,25 @@ public final class QlyroInstrumentation implements Instrumentation {
      * @param config the configuration
      * @param budget the points budget; {@link NoopBudget#INSTANCE} for none
      * @param listeners notified about every operation; may be empty
+     * @param recorder receives observed list sizes and per-coordinate costs of executed operations
+     *     (calibration advisor); {@code null} to record nothing and do no extra work
      */
-    public QlyroInstrumentation(QlyroConfig config, CostBudget budget, List<QlyroListener> listeners) {
-        this(config, budget, listeners, Listeners.LOG_WARNING);
+    public QlyroInstrumentation(
+            QlyroConfig config, CostBudget budget, List<QlyroListener> listeners, @Nullable ListSizeRecorder recorder) {
+        this(config, budget, listeners, recorder, Listeners.LOG_WARNING);
     }
 
     QlyroInstrumentation(
             QlyroConfig config,
             CostBudget budget,
             List<QlyroListener> listeners,
+            @Nullable ListSizeRecorder recorder,
             BiConsumer<QlyroListener, Exception> listenerWarning) {
         this.config = Objects.requireNonNull(config, "config");
         this.budget = Objects.requireNonNull(budget, "budget");
         this.listeners = new Listeners(listeners, listenerWarning);
         this.models = new CostModelCache(config.weights());
+        this.recorder = recorder;
     }
 
     /**
@@ -164,7 +182,8 @@ public final class QlyroInstrumentation implements Instrumentation {
             return; // measure mode: nothing to price or charge
         }
         state.normalized = normalized;
-        CostResult estimate = CostCalculator.estimate(normalized, model, config);
+        // the per-coordinate breakdown only feeds the advisor: computed only when it records
+        CostResult estimate = CostCalculator.estimate(normalized, model, config, recorder != null);
         state.estimate = estimate;
         listeners.notify(listener -> listener.onEstimated(new EstimatedEvent(operation, estimate)));
 
@@ -237,7 +256,17 @@ public final class QlyroInstrumentation implements Instrumentation {
                 && operation.type() != OperationDefinition.Operation.SUBSCRIPTION) {
             // no data (e.g. a fatal error) prices as the base cost only, so all but the base is refunded (§6.9)
             Object data = result.getData();
-            actual = CostCalculator.actual(normalized, model, config, data);
+            ListSizeRecorder sizes = recorder;
+            actual = CostCalculator.actual(normalized, model, config, data, sizes != null, sizes);
+            CostResult estimate = state.estimate;
+            // an operation without data (fatal error) says nothing about list sizes or field costs
+            if (sizes != null
+                    && data instanceof Map<?, ?>
+                    && estimate != null
+                    && estimate.breakdown() != null
+                    && actual.breakdown() != null) {
+                sizes.recordCosts(estimate.breakdown(), actual.breakdown());
+            }
             long refund = state.charged - actual.points();
             if (state.pointsTaken && refund > 0) {
                 budget.refund(operation.clientKey(), refund);
