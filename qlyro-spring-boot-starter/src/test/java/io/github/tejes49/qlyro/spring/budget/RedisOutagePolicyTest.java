@@ -12,6 +12,7 @@ import io.github.tejes49.qlyro.spring.web.QlyroWebGraphQlInterceptor;
 import io.github.tejes49.qlyro.spring.web.RateLimitHeaders;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.graphql.autoconfigure.GraphQlAutoConfiguration;
@@ -27,23 +28,30 @@ import org.springframework.http.HttpHeaders;
 /** The Redis failure policies end to end: interceptor → instrumentation → Redis budget with Redis down. */
 class RedisOutagePolicyTest {
 
+    private static final Duration WINDOW = Duration.ofSeconds(30);
+
     private final AtomicInteger resolverCalls = new AtomicInteger();
 
+    private final Bucket4jRedisBudgetTest.FakeRedis redis = new Bucket4jRedisBudgetTest.FakeRedis();
+    private final AtomicLong now = new AtomicLong(1_000_000_000_000L);
+
     private ApplicationContextRunner runner(RedisFailurePolicy onFailure) {
-        Bucket4jRedisBudgetTest.FakeRedis redis = new Bucket4jRedisBudgetTest.FakeRedis();
+        return runner(onFailure, () -> {});
+    }
+
+    private ApplicationContextRunner runner(RedisFailurePolicy onFailure, Runnable duringExecution) {
         redis.down = true;
-        long frozen = System.nanoTime();
         Bucket4jRedisBudget budget = new Bucket4jRedisBudget(
                 redis,
                 BudgetPolicyResolver.global(new BudgetPolicy(1000, 50)),
-                new Bucket4jRedisBudget.Options(Duration.ofSeconds(1), Duration.ofSeconds(30), onFailure),
-                () -> frozen);
+                new Bucket4jRedisBudget.Options(Duration.ofSeconds(1), WINDOW, onFailure),
+                now::get);
         return new ApplicationContextRunner()
                 .withConfiguration(AutoConfigurations.of(
                         QlyroAutoConfiguration.class,
                         QlyroBudgetAutoConfiguration.class,
                         GraphQlAutoConfiguration.class))
-                .withBean(RuntimeWiringConfigurer.class, () -> TestBookstore.wiring(resolverCalls))
+                .withBean(RuntimeWiringConfigurer.class, () -> TestBookstore.wiring(resolverCalls, duringExecution))
                 .withBean(CostBudget.class, () -> budget)
                 .withPropertyValues("qlyro.mode=enforce", "qlyro.budget.enabled=true");
     }
@@ -75,6 +83,33 @@ class RedisOutagePolicyTest {
                     .isNull();
             assertThat(response.getResponseHeaders().getFirst(QlyroWebGraphQlInterceptor.COST_HEADER))
                     .isEqualTo("162");
+        });
+    }
+
+    @Test
+    void anOperationServedUnchargedIsNotRefundedWhenRedisComesBackBeforeItFinishes() {
+        redis.buckets.put("client-1", 500L);
+        Runnable redisComesBack = () -> {
+            redis.down = false;
+            now.set(now.get() + WINDOW.toNanos() + 1);
+        };
+        runner(RedisFailurePolicy.OPEN, redisComesBack).run(context -> {
+            // the breaker is open before the request arrives, so it is served uncharged
+            CostBudget budget = context.getBean(CostBudget.class);
+            budget.refund("warm-up", 1);
+            redis.calls.set(0);
+
+            WebGraphQlResponse response = home(context);
+
+            assertThat(response.getExecutionResult().getErrors()).isEmpty();
+            assertThat(resolverCalls).hasPositiveValue();
+            // Redis was back for the refund step (the snapshot probe closed the breaker), yet the
+            // bucket is unchanged: only the snapshot read reached Redis, no refund of 120
+            assertThat(((Bucket4jRedisBudget) budget).isAvailable()).isTrue();
+            assertThat(redis.calls).hasValue(1);
+            assertThat(redis.buckets).containsEntry("client-1", 500L).doesNotContainKey("warm-up");
+            assertThat(response.getResponseHeaders().getFirst(RateLimitHeaders.RATE_LIMIT))
+                    .isEqualTo("\"qlyro\";a=500;w=10");
         });
     }
 

@@ -32,11 +32,12 @@ final class Buckets {
 
     /**
      * {@code tryConsumeAndReturnRemaining(points)}; when not consumed, {@code retryAfterSeconds =
-     * ceil(nanosToWaitForRefill / 1e9)} (§7.6). Bucket4j refuses to consume 0, so 0 points always pass.
+     * ceil(nanosToWaitForRefill / 1e9)} (§7.6). Bucket4j refuses to consume 0, so 0 points always pass,
+     * uncharged.
      */
     static BudgetDecision consume(Bucket bucket, long points) {
         if (points <= 0) {
-            return BudgetDecision.consumed(Math.max(0, bucket.getAvailableTokens()));
+            return BudgetDecision.uncharged(Math.max(0, bucket.getAvailableTokens()));
         }
         ConsumptionProbe probe = bucket.tryConsumeAndReturnRemaining(points);
         long remaining = Math.max(0, probe.getRemainingTokens());

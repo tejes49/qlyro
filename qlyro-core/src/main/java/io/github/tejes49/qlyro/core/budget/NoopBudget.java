@@ -8,16 +8,16 @@ public final class NoopBudget implements CostBudget {
     /** The single instance. */
     public static final NoopBudget INSTANCE = new NoopBudget();
 
-    private static final BudgetDecision ALLOWED = BudgetDecision.consumed(Long.MAX_VALUE);
+    private static final BudgetDecision ALLOWED = BudgetDecision.uncharged(Long.MAX_VALUE);
 
     private NoopBudget() {}
 
     /**
-     * Always consumes.
+     * Always lets the operation run without charging it.
      *
      * @param clientKey ignored
      * @param points ignored
-     * @return a consumed decision with {@code Long.MAX_VALUE} remaining
+     * @return an uncharged decision with {@code Long.MAX_VALUE} remaining
      */
     @Override
     public BudgetDecision tryConsume(String clientKey, long points) {

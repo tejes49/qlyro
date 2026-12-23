@@ -260,7 +260,8 @@ public final class Bucket4jRedisBudget implements CostBudget, AutoCloseable {
 
     private BudgetDecision unavailableDecision() {
         if (options.onFailure() == RedisFailurePolicy.OPEN) {
-            return BudgetDecision.consumed(0);
+            // served without taking points, so it is never refunded, even if Redis is back by then
+            return BudgetDecision.uncharged(0);
         }
         long left = retryAtNanos - nanoClock.getAsLong();
         long seconds = left <= 0 ? 1 : left / NANOS_PER_SECOND + (left % NANOS_PER_SECOND == 0 ? 0 : 1);

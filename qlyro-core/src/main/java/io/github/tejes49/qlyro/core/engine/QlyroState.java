@@ -30,6 +30,9 @@ public final class QlyroState implements InstrumentationState {
     final List<QlyroErrorType> violations = new ArrayList<>();
     boolean executed = true;
     long charged;
+    /** Whether {@code tryConsume} really took {@link #charged} points; only then is a refund made. */
+    boolean pointsTaken;
+
     long retryAfterSeconds;
 
     QlyroState() {}

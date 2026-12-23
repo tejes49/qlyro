@@ -428,6 +428,40 @@ class QlyroInstrumentationTest {
         }
 
         @Test
+        void unchargedOperationsAreNeverRefunded() {
+            FakeBudget budget = new FakeBudget(1000, 50, 900);
+            budget.uncharged = true;
+
+            Run home = bookstore.execute(qlyro(ENFORCE, budget), Bookstore.HOME);
+            Run measured = bookstore.execute(qlyro(MEASURE, budget), Bookstore.HOME);
+
+            assertThat(home.result().getErrors()).isEmpty();
+            assertThat(measured.result().getErrors()).isEmpty();
+            assertThat(budget.calls).containsExactly("consume anonymous 162", "consume anonymous 162");
+            assertThat(budget.remaining).isEqualTo(900);
+            for (Run run : List.of(home, measured)) {
+                QlyroReport report = report(run);
+                assertThat(report.charged()).isZero();
+                assertThat(report.refunded()).isZero();
+                assertThat(report.actual()).isNotNull();
+            }
+        }
+
+        @Test
+        void unchargedOperationWithoutDataIsNotRefunded() {
+            FakeBudget budget = new FakeBudget(1000, 50, 1000);
+            budget.uncharged = true;
+            QlyroConfig based = ENFORCE.toBuilder().baseCostQuery(5).build();
+
+            Run run = bookstore.execute(qlyro(based, budget), Bookstore.HOME, Map.of(Bookstore.FAIL_PRODUCTS, true));
+
+            assertThat(run.result().<Object>getData()).isNull();
+
+            assertThat(budget.calls).containsExactly("consume anonymous 167");
+            assertThat(report(run).refunded()).isZero();
+        }
+
+        @Test
         void measureChargesAndRefundsAnAllowedOperation() {
             FakeBudget budget = new FakeBudget(1000, 50, 1000);
 

@@ -98,7 +98,7 @@ class Bucket4jLocalBudgetTest {
         Bucket4jLocalBudget budget = budget();
         budget.tryConsume("a", 1000);
 
-        assertThat(budget.tryConsume("a", 0)).isEqualTo(BudgetDecision.consumed(0));
+        assertThat(budget.tryConsume("a", 0)).isEqualTo(BudgetDecision.uncharged(0));
         budget.refund("a", 0);
         assertThat(budget.snapshot("a").orElseThrow().remaining()).isZero();
     }

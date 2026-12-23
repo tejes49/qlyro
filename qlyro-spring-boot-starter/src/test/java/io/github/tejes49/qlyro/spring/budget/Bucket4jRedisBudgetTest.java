@@ -135,13 +135,13 @@ class Bucket4jRedisBudgetTest {
         Bucket4jRedisBudget budget = budget(RedisFailurePolicy.OPEN);
         redis.down = true;
 
-        assertThat(budget.tryConsume("a", 162)).isEqualTo(BudgetDecision.consumed(0));
+        assertThat(budget.tryConsume("a", 162)).isEqualTo(BudgetDecision.uncharged(0));
         assertThat(budget.isAvailable()).isFalse();
         assertThat(redis.calls).hasValue(1);
 
         long start = System.nanoTime();
         for (int i = 0; i < 1000; i++) {
-            assertThat(budget.tryConsume("a", 162)).isEqualTo(BudgetDecision.consumed(0));
+            assertThat(budget.tryConsume("a", 162)).isEqualTo(BudgetDecision.uncharged(0));
             budget.refund("a", 120);
             assertThat(budget.snapshot("a")).isEmpty();
             advance(Duration.ofMillis(29)); // 29 s in total: still inside the window
@@ -214,7 +214,7 @@ class Bucket4jRedisBudgetTest {
             }
             for (Future<BudgetDecision> other : others) {
                 // served by the failure policy at once, while the probe is still in Redis
-                assertThat(other.get(2, TimeUnit.SECONDS)).isEqualTo(BudgetDecision.consumed(0));
+                assertThat(other.get(2, TimeUnit.SECONDS)).isEqualTo(BudgetDecision.uncharged(0));
             }
             assertThat(redis.calls).as("1 failure + 1 probe").hasValue(2);
 
@@ -262,7 +262,7 @@ class Bucket4jRedisBudgetTest {
                 new Bucket4jRedisBudget.Options(Duration.ofMillis(500), WINDOW, RedisFailurePolicy.OPEN);
         try (Bucket4jRedisBudget budget = new Bucket4jRedisBudget(client, GLOBAL, "qlyro:bucket:", options)) {
             long start = System.nanoTime();
-            assertThat(budget.tryConsume("a", 162)).isEqualTo(BudgetDecision.consumed(0));
+            assertThat(budget.tryConsume("a", 162)).isEqualTo(BudgetDecision.uncharged(0));
             assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(3));
 
             start = System.nanoTime();

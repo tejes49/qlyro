@@ -25,6 +25,9 @@ bucket and refunded the difference to its actual cost.
   breaker (`qlyro.budget.redis.retry-after-failure`) stops calling Redis after a failure and probes
   it with one request at a time; `qlyro.budget.redis.on-failure=open|closed` serves uncharged or
   rejects with `QLYRO_THROTTLED`; gauge `qlyro.budget.redis.available`.
+- `BudgetDecision.charged()` and `BudgetDecision.uncharged(remaining)`: a refund is made only for an
+  operation whose points were actually taken, never for one served uncharged (for example during a
+  Redis outage), skipped in measure mode or costing 0 points.
 - `ClientKeyResolver` SPI with `header:<name>` (default `header:X-Api-Key`), `principal` (Spring
   Security, MVC and WebFlux) and `remote-address`; requests without a key share
   `qlyro.budget.anonymous-key`.

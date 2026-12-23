@@ -18,6 +18,16 @@ class BudgetTypesTest {
         assertThatIllegalArgumentException().isThrownBy(() -> new BudgetDecision(true, -1, 0));
         assertThatIllegalArgumentException().isThrownBy(() -> new BudgetDecision(true, 5, 1));
         assertThatIllegalArgumentException().isThrownBy(() -> BudgetDecision.rejected(5, 0));
+        assertThatIllegalArgumentException().isThrownBy(() -> new BudgetDecision(false, 5, 1, true));
+    }
+
+    @Test
+    void onlyRealConsumptionIsCharged() {
+        assertThat(BudgetDecision.consumed(838).charged()).isTrue();
+        assertThat(new BudgetDecision(true, 838, 0).charged()).isTrue();
+        assertThat(BudgetDecision.rejected(100, 2).charged()).isFalse();
+        assertThat(BudgetDecision.uncharged(0)).isEqualTo(new BudgetDecision(true, 0, 0, false));
+        assertThat(NoopBudget.INSTANCE.tryConsume("a", 162).charged()).isFalse();
     }
 
     @Test

@@ -13,6 +13,9 @@ final class FakeBudget implements CostBudget {
     final long capacity;
     final long restoreRate;
     long remaining;
+    /** When set, every operation is let through without taking points, like a store that is down. */
+    boolean uncharged;
+
     final List<String> calls = new ArrayList<>();
 
     FakeBudget(long capacity, long restoreRate, long remaining) {
@@ -24,6 +27,9 @@ final class FakeBudget implements CostBudget {
     @Override
     public BudgetDecision tryConsume(String clientKey, long points) {
         calls.add("consume " + clientKey + " " + points);
+        if (uncharged) {
+            return BudgetDecision.uncharged(remaining);
+        }
         if (points <= remaining) {
             remaining -= points;
             return BudgetDecision.consumed(remaining);

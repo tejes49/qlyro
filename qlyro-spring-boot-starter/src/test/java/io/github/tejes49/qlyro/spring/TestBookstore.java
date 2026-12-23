@@ -42,9 +42,20 @@ public final class TestBookstore {
      * @return the wiring configurer
      */
     public static RuntimeWiringConfigurer wiring(AtomicInteger resolverCalls) {
+        return wiring(resolverCalls, () -> {});
+    }
+
+    /**
+     * Wiring for the schema in {@code src/test/resources/graphql}, running a hook in every resolver.
+     *
+     * @param resolverCalls incremented by every resolver call
+     * @param duringExecution run by every resolver call, before it resolves
+     * @return the wiring configurer
+     */
+    public static RuntimeWiringConfigurer wiring(AtomicInteger resolverCalls, Runnable duringExecution) {
         return builder -> builder.type(
                         "Query",
-                        type -> type.dataFetcher("products", counted(resolverCalls, env -> {
+                        type -> type.dataFetcher("products", counted(resolverCalls, duringExecution, env -> {
                                     int first = env.getArgument("first");
                                     List<Map<String, Object>> products = products();
                                     List<Map<String, Object>> edges = new ArrayList<>();
@@ -55,10 +66,10 @@ public final class TestBookstore {
                                     return Map.of(
                                             "edges", edges, "pageInfo", Map.of("hasNextPage", first < products.size()));
                                 }))
-                                .dataFetcher("featured", counted(resolverCalls, env -> products())))
+                                .dataFetcher("featured", counted(resolverCalls, duringExecution, env -> products())))
                 .type(
                         "Product",
-                        type -> type.dataFetcher("reviews", counted(resolverCalls, env -> {
+                        type -> type.dataFetcher("reviews", counted(resolverCalls, duringExecution, env -> {
                             Map<String, Object> product = Objects.requireNonNull(env.getSource());
                             @SuppressWarnings("unchecked")
                             List<Object> reviews = (List<Object>) product.get("allReviews");
@@ -86,9 +97,11 @@ public final class TestBookstore {
                 Locale.ENGLISH);
     }
 
-    private static DataFetcher<Object> counted(AtomicInteger calls, DataFetcher<Object> fetcher) {
+    private static DataFetcher<Object> counted(
+            AtomicInteger calls, Runnable duringExecution, DataFetcher<Object> fetcher) {
         return env -> {
             calls.incrementAndGet();
+            duringExecution.run();
             return fetcher.get(env);
         };
     }

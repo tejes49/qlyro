@@ -7,7 +7,10 @@ import java.util.Optional;
  *
  * <p>Before execution QLYRO calls {@link #tryConsume} with the operation's requested cost; after
  * execution it calls {@link #refund} with the difference between requested and actual cost. A call to
- * {@code tryConsume} that cannot be paid in full must consume nothing.
+ * {@code tryConsume} that cannot be paid in full must consume nothing. {@code refund} is called only
+ * for an operation whose decision was {@linkplain BudgetDecision#charged() charged}: a budget that lets
+ * an operation through without taking points answers {@link BudgetDecision#uncharged} and is never
+ * asked to refund it.
  */
 public interface CostBudget {
 

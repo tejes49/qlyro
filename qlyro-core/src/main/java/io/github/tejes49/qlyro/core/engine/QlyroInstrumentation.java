@@ -196,7 +196,9 @@ public final class QlyroInstrumentation implements Instrumentation {
         }
         BudgetDecision decision = budget.tryConsume(operation.clientKey(), requested);
         if (decision.consumed()) {
-            state.charged = requested;
+            // only points really taken from the bucket can be refunded later
+            state.pointsTaken = decision.charged() && requested > 0;
+            state.charged = state.pointsTaken ? requested : 0;
             return;
         }
         state.violations.add(QlyroErrorType.THROTTLED);
@@ -237,7 +239,7 @@ public final class QlyroInstrumentation implements Instrumentation {
             Object data = result.getData();
             actual = CostCalculator.actual(normalized, model, config, data);
             long refund = state.charged - actual.points();
-            if (state.charged > 0 && refund > 0) {
+            if (state.pointsTaken && refund > 0) {
                 budget.refund(operation.clientKey(), refund);
                 refunded = refund;
             }
