@@ -27,14 +27,14 @@ Maven:
 <dependency>
   <groupId>io.github.tejes49</groupId>
   <artifactId>qlyro-spring-boot-starter</artifactId>
-  <version>0.2.0</version>
+  <version>0.3.0</version>
 </dependency>
 ```
 
 Gradle:
 
 ```kotlin
-implementation("io.github.tejes49:qlyro-spring-boot-starter:0.2.0")
+implementation("io.github.tejes49:qlyro-spring-boot-starter:0.3.0")
 ```
 
 Your application keeps its own `spring-boot-starter-graphql`; QLYRO uses whatever Spring for

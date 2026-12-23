@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.3.0] - TBD
+## [0.3.0] - 2026-12-23
 
 Calibration advisor: QLYRO watches real responses and suggests `@listSize(assumedSize: …)` values.
 
@@ -35,6 +35,12 @@ Calibration advisor: QLYRO watches real responses and suggests `@listSize(assume
   from 0.2.0. While it is on, the estimate and actual cost also compute a per-field breakdown
   (about 7 % more allocation per request).
 - Breakdowns allocate less: an instance with one concrete type adds straight into its parent.
+
+### Breaking changes
+
+- `QlyroAutoConfiguration.qlyroInstrumentation(...)` gained an
+  `ObjectProvider<ListSizeRecorder>` parameter. This only affects code that calls the
+  auto-configuration bean method directly.
 
 ## [0.2.0] - 2026-12-23
 
