@@ -209,7 +209,7 @@ graphql-java's `MaxQueryComplexityInstrumentation` counts each field once: it sc
 | `qlyro.budget.redis.timeout` | `1s` | Longest wait for Redis per step (connecting, one bucket operation) |
 | `qlyro.budget.redis.retry-after-failure` | `30s` | After a Redis failure, how long Redis is left alone before one request tries it again |
 | `qlyro.budget.redis.on-failure` | `open` | While Redis is unavailable: `open` serves operations uncharged, `closed` rejects them with `QLYRO_THROTTLED` |
-| `qlyro.advisor.enabled` | `true` | Record observed list sizes and suggest `@listSize` values ([Calibrating your schema](#calibrating-your-schema)) |
+| `qlyro.advisor.enabled` | `false` | Record observed list sizes and suggest `@listSize` values ([Calibrating your schema](#calibrating-your-schema)); turn on while calibrating |
 | `qlyro.advisor.min-samples` | `200` | Observed lists per field before a size is suggested |
 | `qlyro.advisor.headroom` | `1.25` | Factor applied to the 95th percentile before rounding up |
 | `qlyro.advisor.log-interval` | unset | Log a one-line summary of the suggestions at INFO this often (e.g. `1h`); unset logs nothing |
@@ -374,15 +374,22 @@ often clients would be throttled, and then enforce.
 An estimate is only as good as its sizes. Since 0.3.0 QLYRO watches real responses and tells you which
 `@listSize(assumedSize: …)` values to use.
 
+The advisor is **off by default**. Turn it on while you calibrate, then off again: while it is on,
+each request does a little more work (a per-field cost breakdown and the list lengths, about **7 %
+more allocation per request** for the worked example). Off, it does no work at all.
+
 While it computes the actual cost of each executed operation, QLYRO records the length of every list
 in the response, per field. Fields sized by `assumedSize` or by the default list size feed a
 histogram; fields sized by a slicing argument (`first`, `limit`, …) only record how much of what was
-requested came back. Rejected operations and subscriptions record nothing. Set
-`qlyro.advisor.enabled=false` to turn this off; then it does no work at all.
+requested came back. Rejected operations and subscriptions record nothing.
 
-**1. Expose the endpoint.** It needs Spring Boot Actuator and is not exposed by default:
+**1. Turn it on and expose the endpoint.** The endpoint needs Spring Boot Actuator and is not
+exposed by default:
 
 ```yaml
+qlyro:
+  advisor:
+    enabled: true
 management:
   endpoints:
     web:
@@ -416,8 +423,9 @@ $ curl localhost:8080/actuator/qlyro/sdl
 featured: [Product!]! @listSize(assumedSize: 5)
 ```
 
-**3. Apply the suggestions.** Copy the lines into your schema (they keep the field's other
-`@listSize` arguments), redeploy, and watch the next round. Fields with slicing arguments never get an
+**3. Apply the suggestions, then turn the advisor off.** Copy the lines into your schema (they keep
+the field's other `@listSize` arguments), redeploy, and watch the next round; set
+`qlyro.advisor.enabled=false` when the sizes are settled. Fields with slicing arguments never get an
 `assumedSize` suggestion: their size comes from the request, so a low returned ratio is only a hint
 that clients ask for more than they get. Review a suggestion before applying it, especially
 `UNDER_ESTIMATING` ones, which raise prices.
@@ -427,8 +435,6 @@ that clients ask for more than they get. Review a suggestion before applying it,
 - The data is **in memory, per instance**, and starts again after a restart. With several instances,
   look at each one (or at one that gets representative traffic); nothing is shared.
 - Memory is bounded: one small histogram per list field of the schema.
-- With the advisor enabled, each request does a little more work (per-field cost breakdown and list
-  lengths, measured at about 7 % more allocation for the worked example).
 - `qlyro.advisor.log-interval=1h` logs a one-line summary of the suggested changes every hour.
 
 ## Metrics

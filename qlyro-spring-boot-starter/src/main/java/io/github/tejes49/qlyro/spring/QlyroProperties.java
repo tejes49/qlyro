@@ -313,9 +313,10 @@ public class QlyroProperties {
 
         /**
          * Whether to record observed list sizes from executed operations and suggest @listSize values
-         * (exposed through the "qlyro" actuator endpoint).
+         * (exposed through the "qlyro" actuator endpoint). Off by default: turn it on while
+         * calibrating, then off again; while on, requests allocate about 7% more.
          */
-        private boolean enabled = true;
+        private boolean enabled = false;
 
         /** Observed lists per field needed before a size is suggested. */
         private int minSamples = 200; // literal, so the configuration metadata shows it (= Advisor.DEFAULT_MIN_SAMPLES)

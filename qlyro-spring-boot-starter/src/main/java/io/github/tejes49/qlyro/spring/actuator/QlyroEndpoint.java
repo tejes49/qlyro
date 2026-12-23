@@ -54,7 +54,7 @@ public class QlyroEndpoint {
      * @param properties bound properties (budget and advisor settings)
      * @param config the core configuration
      * @param lint the lint runner, or {@code null}
-     * @param advisor the advisor, or {@code null} when {@code qlyro.advisor.enabled=false}
+     * @param advisor the advisor, or {@code null} unless {@code qlyro.advisor.enabled=true}
      */
     public QlyroEndpoint(
             QlyroProperties properties,
@@ -144,7 +144,9 @@ public class QlyroEndpoint {
      */
     public String sdl() {
         QlyroAdvisor current = advisor;
-        return current == null ? "# QLYRO advisor is disabled (qlyro.advisor.enabled=false).\n" : current.sdl();
+        return current == null
+                ? "# QLYRO advisor is disabled; set qlyro.advisor.enabled=true to record observed list sizes.\n"
+                : current.sdl();
     }
 
     private Map<String, Object> configSummary() {

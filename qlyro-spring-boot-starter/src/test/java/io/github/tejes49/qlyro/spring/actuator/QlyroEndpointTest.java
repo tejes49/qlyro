@@ -43,8 +43,10 @@ class QlyroEndpointTest {
                     QlyroEndpointAutoConfiguration.class))
             .withBean(RuntimeWiringConfigurer.class, () -> TestBookstore.wiring(new AtomicInteger()));
 
-    private final ApplicationContextRunner exposed =
+    private final ApplicationContextRunner exposedByDefault =
             runner.withPropertyValues("management.endpoints.web.exposure.include=qlyro");
+
+    private final ApplicationContextRunner exposed = exposedByDefault.withPropertyValues("qlyro.advisor.enabled=true");
 
     private static void execute(AssertableApplicationContext context, String query, int times) {
         for (int i = 0; i < times; i++) {
@@ -68,10 +70,12 @@ class QlyroEndpointTest {
 
     @Test
     void isAbsentWithoutActuator() {
-        exposed.withClassLoader(new FilteredClassLoader(Endpoint.class)).run(context -> {
-            assertThat(context).hasNotFailed();
-            assertThat(context).doesNotHaveBean(QlyroEndpoint.class);
-        });
+        exposedByDefault
+                .withClassLoader(new FilteredClassLoader(Endpoint.class))
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).doesNotHaveBean(QlyroEndpoint.class);
+                });
     }
 
     @Test
@@ -280,8 +284,20 @@ class QlyroEndpointTest {
     }
 
     @Test
+    void reportsTheAdvisorAsDisabledByDefault() {
+        exposedByDefault.run(context -> {
+            execute(context, HOME, 1);
+            QlyroEndpoint endpoint = context.getBean(QlyroEndpoint.class);
+
+            assertThat(json(endpoint.summary())).contains("\"enabled\" : false,\n      \"minSamples\" : 200");
+            assertThat(json(endpoint.part("advisor").getBody())).isEqualTo("{\n  \"enabled\" : false\n}");
+        });
+    }
+
+    @Test
     void reportsADisabledAdvisor() {
-        exposed.withPropertyValues("qlyro.advisor.enabled=false", "qlyro.budget.enabled=true")
+        exposedByDefault
+                .withPropertyValues("qlyro.advisor.enabled=false", "qlyro.budget.enabled=true")
                 .run(context -> {
                     execute(context, HOME, 1);
                     QlyroEndpoint endpoint = context.getBean(QlyroEndpoint.class);
@@ -293,7 +309,8 @@ class QlyroEndpointTest {
                             .contains("\"advisor\" : {\n    \"enabled\" : false\n  },\n  \"costDeltas\" : [ ]");
                     assertThat(json(endpoint.part("advisor").getBody())).isEqualTo("{\n  \"enabled\" : false\n}");
                     assertThat(endpoint.part("sdl").getBody())
-                            .isEqualTo("# QLYRO advisor is disabled (qlyro.advisor.enabled=false).\n");
+                            .isEqualTo(
+                                    "# QLYRO advisor is disabled; set qlyro.advisor.enabled=true to record observed list sizes.\n");
                 });
     }
 }

@@ -23,9 +23,11 @@ class QlyroAdvisorAutoConfigurationTest {
 
     private static final String FEATURED = "{ featured { name } }";
 
-    private final ApplicationContextRunner runner = new ApplicationContextRunner()
+    private final ApplicationContextRunner defaults = new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(QlyroAutoConfiguration.class, GraphQlAutoConfiguration.class))
             .withBean(RuntimeWiringConfigurer.class, () -> TestBookstore.wiring(new AtomicInteger()));
+
+    private final ApplicationContextRunner runner = defaults.withPropertyValues("qlyro.advisor.enabled=true");
 
     private static QlyroReport execute(AssertableApplicationContext context, String query) {
         ExecutionInput input = ExecutionInput.newExecutionInput(query).build();
@@ -34,7 +36,23 @@ class QlyroAdvisorAutoConfigurationTest {
     }
 
     @Test
-    void recordsObservedSizesByDefault() {
+    void isOffByDefaultAndRecordsNothing() {
+        defaults.withPropertyValues("qlyro.advisor.log-interval=1s").run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context).doesNotHaveBean(ListSizeRecorder.class);
+            assertThat(context).doesNotHaveBean(QlyroAdvisor.class);
+            assertThat(context).doesNotHaveBean(QlyroAdvisorLogSummary.class);
+
+            QlyroReport report = execute(context, FEATURED);
+
+            // no recorder: the request path is the same as without the advisor (no breakdowns)
+            assertThat(report.estimate().breakdown()).isNull();
+            assertThat(report.actual().breakdown()).isNull();
+        });
+    }
+
+    @Test
+    void recordsObservedSizesWhenEnabled() {
         runner.withPropertyValues("qlyro.advisor.min-samples=3").run(context -> {
             assertThat(context).hasSingleBean(ListSizeRecorder.class);
             assertThat(context).hasSingleBean(QlyroAdvisor.class);
@@ -59,7 +77,7 @@ class QlyroAdvisorAutoConfigurationTest {
 
     @Test
     void disabledAdvisorRecordsNothingAndAddsNoWork() {
-        runner.withPropertyValues("qlyro.advisor.enabled=false", "qlyro.advisor.log-interval=1s")
+        defaults.withPropertyValues("qlyro.advisor.enabled=false", "qlyro.advisor.log-interval=1s")
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     assertThat(context).doesNotHaveBean(ListSizeRecorder.class);
@@ -76,12 +94,12 @@ class QlyroAdvisorAutoConfigurationTest {
 
     @Test
     void defaultsMatchTheCoreAdvisor() {
-        QlyroProperties.Advisor defaults = new QlyroProperties().getAdvisor();
+        QlyroProperties.Advisor settings = new QlyroProperties().getAdvisor();
 
-        assertThat(defaults.isEnabled()).isTrue();
-        assertThat(defaults.getMinSamples()).isEqualTo(Advisor.DEFAULT_MIN_SAMPLES);
-        assertThat(defaults.getHeadroom()).isEqualTo(Advisor.DEFAULT_HEADROOM);
-        assertThat(defaults.getLogInterval()).isNull();
+        assertThat(settings.isEnabled()).isFalse();
+        assertThat(settings.getMinSamples()).isEqualTo(Advisor.DEFAULT_MIN_SAMPLES);
+        assertThat(settings.getHeadroom()).isEqualTo(Advisor.DEFAULT_HEADROOM);
+        assertThat(settings.getLogInterval()).isNull();
     }
 
     @Test

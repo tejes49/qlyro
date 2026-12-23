@@ -13,6 +13,8 @@ qlyro:
     capacity: 1000
     restore-rate: 50
     client-key: header:X-Api-Key
+  advisor:
+    enabled: true # calibration demo (off by default); see /actuator/qlyro/sdl
 
 management:
   endpoints:

@@ -71,8 +71,10 @@ class QlyroEndpointWebTest {
 
     @Test
     void servesJsonAndPlainTextWhenExposed() throws Exception {
-        try (ConfigurableApplicationContext context =
-                start("management.endpoints.web.exposure.include=qlyro", "qlyro.advisor.min-samples=1")) {
+        try (ConfigurableApplicationContext context = start(
+                "management.endpoints.web.exposure.include=qlyro",
+                "qlyro.advisor.enabled=true",
+                "qlyro.advisor.min-samples=1")) {
             post(context, "{ featured { name } }");
 
             HttpResponse<String> summary = get(context, "/actuator/qlyro", "application/json");

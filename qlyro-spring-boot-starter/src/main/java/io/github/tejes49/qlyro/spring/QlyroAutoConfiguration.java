@@ -74,7 +74,7 @@ public class QlyroAutoConfiguration {
      * @param config configuration
      * @param budget points budget
      * @param listeners every {@link QlyroListener} bean, in order
-     * @param recorder the advisor's recorder, absent when {@code qlyro.advisor.enabled=false}
+     * @param recorder the advisor's recorder, absent unless {@code qlyro.advisor.enabled=true}
      * @return the instrumentation
      */
     @Bean
@@ -89,14 +89,14 @@ public class QlyroAutoConfiguration {
     }
 
     /**
-     * Collects observed list sizes for the calibration advisor ({@code qlyro.advisor.enabled}, on by
+     * Collects observed list sizes for the calibration advisor ({@code qlyro.advisor.enabled=true}; off by
      * default). Bounded by the schema size.
      *
      * @return the recorder
      */
     @Bean
     @ConditionalOnMissingBean
-    @ConditionalOnProperty(prefix = "qlyro.advisor", name = "enabled", matchIfMissing = true)
+    @ConditionalOnProperty(prefix = "qlyro.advisor", name = "enabled", havingValue = "true")
     public ListSizeRecorder qlyroListSizeRecorder() {
         return new ListSizeRecorder();
     }
@@ -112,7 +112,7 @@ public class QlyroAutoConfiguration {
      */
     @Bean
     @ConditionalOnMissingBean
-    @ConditionalOnProperty(prefix = "qlyro.advisor", name = "enabled", matchIfMissing = true)
+    @ConditionalOnProperty(prefix = "qlyro.advisor", name = "enabled", havingValue = "true")
     public QlyroAdvisor qlyroAdvisor(
             ObjectProvider<GraphQlSource> graphQlSource,
             QlyroConfig config,
@@ -132,7 +132,7 @@ public class QlyroAutoConfiguration {
      */
     @Bean
     @ConditionalOnMissingBean
-    @ConditionalOnProperty(prefix = "qlyro.advisor", name = "enabled", matchIfMissing = true)
+    @ConditionalOnProperty(prefix = "qlyro.advisor", name = "enabled", havingValue = "true")
     @ConditionalOnProperty(prefix = "qlyro.advisor", name = "log-interval")
     public QlyroAdvisorLogSummary qlyroAdvisorLogSummary(QlyroAdvisor advisor, QlyroProperties properties) {
         return new QlyroAdvisorLogSummary(

@@ -23,16 +23,17 @@ Calibration advisor: QLYRO watches real responses and suggests `@listSize(assume
 - `qlyro` actuator endpoint (needs Spring Boot Actuator; not exposed by default):
   `/actuator/qlyro` (configuration, lint findings, top 20 fields by estimate-versus-actual cost),
   `/actuator/qlyro/advisor` (JSON) and `/actuator/qlyro/sdl` (plain text).
-- Properties `qlyro.advisor.enabled` (true), `qlyro.advisor.min-samples` (200),
+- Properties `qlyro.advisor.enabled` (**false**: opt-in), `qlyro.advisor.min-samples` (200),
   `qlyro.advisor.headroom` (1.25) and `qlyro.advisor.log-interval` (periodic INFO summary, off).
 - `QlyroInstrumentation(config, budget, listeners, recorder)`; `CostCalculator.actual(…, observer)`
   with the `ListSizeObserver` interface; `QlyroSchemaLintRunner.findings()`.
-- The sample exposes the `qlyro` endpoint.
+- The sample enables the advisor and exposes the `qlyro` endpoint.
 
 ### Changed
 
-- With the advisor enabled (the default) the estimate and actual cost also compute a per-field
-  breakdown. With `qlyro.advisor.enabled=false` the request path is unchanged from 0.2.0.
+- The advisor is off by default, so with the default configuration the request path is unchanged
+  from 0.2.0. While it is on, the estimate and actual cost also compute a per-field breakdown
+  (about 7 % more allocation per request).
 - Breakdowns allocate less: an instance with one concrete type adds straight into its parent.
 
 ## [0.2.0] - 2026-12-23
